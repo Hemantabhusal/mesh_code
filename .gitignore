@@ -2,3 +2,4 @@
 .vscode/
 bin/
 coverage.out
+/my-contact.png

@@ -3,12 +3,14 @@ package app
 import (
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
 	"github.com/Hemantabhusal/mesh_code/client/internal/message"
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
 )
@@ -29,6 +31,7 @@ type queuedMessage struct {
 
 type Model struct {
 	localHash      security.UserHash
+	contacts       []contact.Card
 	recipientInput textinput.Model
 	messageInput   textinput.Model
 	focus          inputFocus
@@ -37,10 +40,10 @@ type Model struct {
 	width          int
 }
 
-func NewModel(localHash security.UserHash) Model {
+func NewModel(localHash security.UserHash, contacts []contact.Card) Model {
 	recipientInput := textinput.New()
 	recipientInput.Prompt = ""
-	recipientInput.Placeholder = "16-character recipient hash"
+	recipientInput.Placeholder = "Saved contact number or recipient hash"
 	recipientInput.CharLimit = security.UserHashSize * 2
 	recipientInput.SetWidth(40)
 	recipientInput.SetVirtualCursor(true)
@@ -55,6 +58,7 @@ func NewModel(localHash security.UserHash) Model {
 
 	return Model{
 		localHash:      localHash,
+		contacts:       append([]contact.Card(nil), contacts...),
 		recipientInput: recipientInput,
 		messageInput:   messageInput,
 		focus:          focusRecipient,
@@ -119,6 +123,19 @@ func (m Model) View() tea.View {
 	content.WriteString("\n")
 	content.WriteString(statusStyle.Render("Node not connected"))
 	content.WriteString("\n\n")
+	content.WriteString(labelStyle.Render(fmt.Sprintf("Saved Contacts (%d)", len(m.contacts))))
+	content.WriteString("\n")
+	if len(m.contacts) == 0 {
+		content.WriteString(mutedStyle.Render("No imported contacts"))
+	} else {
+		for index, savedContact := range m.contacts {
+			content.WriteString(fmt.Sprintf("%d  %s", index+1, savedContact.UserHash))
+			if index < len(m.contacts)-1 {
+				content.WriteString("\n")
+			}
+		}
+	}
+	content.WriteString("\n\n")
 
 	content.WriteString(labelStyle.Render("Recipient"))
 	content.WriteString("\n")
@@ -171,9 +188,9 @@ func (m Model) switchFocus() (Model, tea.Cmd) {
 }
 
 func (m *Model) queueCurrent() {
-	recipient, err := parseUserHash(m.recipientInput.Value())
+	recipient, err := parseRecipient(m.recipientInput.Value(), m.contacts)
 	if err != nil {
-		m.status = "Recipient hash must contain exactly 16 hexadecimal characters."
+		m.status = "Choose a saved contact number or enter a 16-character recipient hash."
 		return
 	}
 
@@ -193,6 +210,20 @@ func (m *Model) queueCurrent() {
 	})
 	m.messageInput.Reset()
 	m.status = "Message queued locally."
+}
+
+func parseRecipient(value string, contacts []contact.Card) (security.UserHash, error) {
+	trimmed := strings.TrimSpace(value)
+	if len(trimmed) == security.UserHashSize*2 {
+		return parseUserHash(trimmed)
+	}
+	if contactNumber, err := strconv.Atoi(trimmed); err == nil {
+		if contactNumber < 1 || contactNumber > len(contacts) {
+			return security.UserHash{}, fmt.Errorf("saved contact number is out of range")
+		}
+		return contacts[contactNumber-1].Hash()
+	}
+	return parseUserHash(trimmed)
 }
 
 func parseUserHash(value string) (security.UserHash, error) {
