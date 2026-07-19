@@ -51,6 +51,8 @@ The client stores its SQLite database as `mesh-client/mesh.db` inside the operat
 
 The database contains friendly contact names and local chat history. Public contact cards are stored beside it in `contacts.json`, while the private identity remains in the same protected client profile. These files should not be shared or committed.
 
+Each client profile represents one user identity. Contact names are private local aliases keyed by the contact's user hash; they are not transmitted over LoRa or stored by a node. The planned node API may serve several client identities and maintain ciphertext mailboxes by destination hash, but that multi-client behavior is not implemented in the current firmware.
+
 ## Desktop Platforms
 
 The GUI is intended for Linux, Windows, and macOS through Fyne. It is currently built and tested on Linux. Windows and macOS releases still require native builds and testing on those operating systems before they can be treated as supported distributions.

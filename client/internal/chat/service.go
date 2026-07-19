@@ -3,6 +3,7 @@ package chat
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
 	"github.com/Hemantabhusal/mesh_code/client/internal/history"
@@ -23,6 +24,14 @@ func NewService(contacts contact.Store, historyStore *history.Store) *Service {
 }
 
 func (s *Service) ImportContact(imagePath, displayName string) (Contact, error) {
+	displayName = strings.TrimSpace(displayName)
+	if displayName == "" {
+		return Contact{}, fmt.Errorf("contact name cannot be empty")
+	}
+	if len([]rune(displayName)) > 64 {
+		return Contact{}, fmt.Errorf("contact name exceeds 64 characters")
+	}
+
 	card, err := contact.ReadQRImage(imagePath)
 	if err != nil {
 		return Contact{}, err
