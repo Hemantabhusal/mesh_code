@@ -1,4 +1,4 @@
-.PHONY: test vet client gui tui firmware firmware-protocol verify
+.PHONY: test vet client gui firmware firmware-protocol verify
 
 test:
 	cd client && go test ./...
@@ -10,9 +10,6 @@ client: gui
 
 gui:
 	cd client && LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 go run -tags migrated_fynedo ./cmd/mesh-gui
-
-tui:
-	cd client && go run ./cmd/mesh
 
 firmware:
 	pio run --project-dir firmware

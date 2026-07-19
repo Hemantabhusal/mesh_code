@@ -5,7 +5,7 @@ This repository contains the native Go client and Heltec WiFi LoRa 32 V3 firmwar
 ## Repository Layout
 
 ```text
-client/      Go desktop client, SQLite history, security, packet handling, and TUI
+client/      Go desktop client, SQLite history, security, and packet handling
 firmware/    PlatformIO Arduino firmware for Heltec WiFi LoRa 32 V3
 protocol/    Language-independent packet specification
 ```
@@ -16,12 +16,10 @@ protocol/    Language-independent packet specification
 - Matching Go and C++ packet codecs using network byte order.
 - Persistent X25519 client identity stored with restricted file permissions.
 - QR image generation and image-based contact import using X25519 public identities.
-- Persistent local contacts that can be selected by number in the TUI.
 - A minimal desktop GUI with conversation selection, QR contact actions, message composition, and delivery-state display.
 - SQLite-backed contact names and chat history stored in the local client profile.
 - HKDF-SHA-256 key derivation and AES-256-GCM authenticated encryption.
 - Durable client-side waiting state before an encrypted packet is accepted by a node.
-- A native Go TUI for recipient entry, short-message composition, and queue display.
 - A PlatformIO firmware target that compiles for the Heltec WiFi LoRa 32 V3.
 
 Messages created in the GUI currently remain in the truthful `waiting_for_node` state. LoRa transmission, the local HTTP API, persistent node queue, relay forwarding, mailbox delivery, and route repair require validation on the Heltec hardware and are not implemented yet.
@@ -41,27 +39,21 @@ Run the desktop client:
 make client
 ```
 
-Run the developer TUI:
+Use **My QR** in the desktop client to display or save your public contact identity. Use **Add Contact** to import another user's QR from a PNG or JPEG image. A QR image contains only the X25519 public key and its derived user hash; the private key never leaves the local client profile.
 
-```bash
-make tui
-```
+## Local Data
 
-Generate a PNG containing your public contact identity:
+The client stores its SQLite database as `mesh-client/mesh.db` inside the operating system's user configuration directory:
 
-```bash
-cd client
-go run ./cmd/mesh qr generate ../my-contact.png
-```
+- Linux: `~/.config/mesh-client/mesh.db`, unless `XDG_CONFIG_HOME` is set
+- Windows: `%AppData%\mesh-client\mesh.db`
+- macOS: `~/Library/Application Support/mesh-client/mesh.db`
 
-Import a contact from a PNG or JPEG image:
+The database contains friendly contact names and local chat history. Public contact cards are stored beside it in `contacts.json`, while the private identity remains in the same protected client profile. These files should not be shared or committed.
 
-```bash
-cd client
-go run ./cmd/mesh qr import ../received-contact.png
-```
+## Desktop Platforms
 
-The QR image contains the X25519 public key and its derived user hash. The private key remains in the local client profile and is never included in the image. Public contact cards remain in `~/.config/mesh-client/contacts.json`; friendly contact names and chat history are stored in `~/.config/mesh-client/mesh.db`.
+The GUI is intended for Linux, Windows, and macOS through Fyne. It is currently built and tested on Linux. Windows and macOS releases still require native builds and testing on those operating systems before they can be treated as supported distributions.
 
 Run all Go tests:
 
