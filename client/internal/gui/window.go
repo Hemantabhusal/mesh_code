@@ -24,7 +24,10 @@ import (
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
 )
 
-const nodeConnectionTimeout = 4 * time.Second
+const (
+	nodeConnectionTimeout     = 4 * time.Second
+	messageBubbleMinimumWidth = 280
+)
 
 type NodeConnector interface {
 	Status(context.Context) (nodeapi.Status, error)
@@ -342,13 +345,10 @@ func messageBubble(message history.Message) fyne.CanvasObject {
 	state := widget.NewLabel(formatState(message.State))
 	state.Importance = widget.LowImportance
 
-	backgroundColor := color.NRGBA{R: 237, G: 240, B: 242, A: 255}
-	if message.Direction == history.DirectionOutgoing {
-		backgroundColor = color.NRGBA{R: 220, G: 239, B: 229, A: 255}
-	}
-	background := canvas.NewRectangle(backgroundColor)
-	background.CornerRadius = 6
-	bubble := container.NewStack(background, container.NewPadded(container.NewVBox(body, state)))
+	card := widget.NewCard("", "", container.NewVBox(body, state))
+	minimumWidth := canvas.NewRectangle(color.Transparent)
+	minimumWidth.SetMinSize(fyne.NewSize(messageBubbleMinimumWidth, 0))
+	bubble := container.NewStack(minimumWidth, card)
 	if message.Direction == history.DirectionOutgoing {
 		return container.NewHBox(layout.NewSpacer(), bubble)
 	}

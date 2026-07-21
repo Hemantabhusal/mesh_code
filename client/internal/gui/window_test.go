@@ -9,6 +9,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/chat"
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
@@ -325,4 +326,49 @@ func TestConnectNodeRequiresReadyStatusAndRegistration(t *testing.T) {
 	if _, err := connectNode(context.Background(), node, identity, "desktop-session"); err == nil {
 		t.Fatal("connectNode() ignored registration failure")
 	}
+}
+
+func TestMessageBubbleUsesThemeAwareCard(t *testing.T) {
+	application := test.NewApp()
+	defer application.Quit()
+	bubble := messageBubble(history.Message{
+		Body:      "P2-AZ-01",
+		State:     history.StateReceived,
+		Direction: history.DirectionIncoming,
+	})
+	if !containsCard(bubble) {
+		t.Fatal("message bubble does not contain a theme-aware widget.Card")
+	}
+}
+
+func TestMessageBubbleHasUsefulMinimumWidth(t *testing.T) {
+	application := test.NewApp()
+	defer application.Quit()
+	bubble := messageBubble(history.Message{
+		Body:      "P2-AZ-01",
+		State:     history.StateReceived,
+		Direction: history.DirectionIncoming,
+	})
+	if bubble.MinSize().Width < 280 {
+		t.Fatalf(
+			"message bubble minimum width = %.1f, want at least 280",
+			bubble.MinSize().Width,
+		)
+	}
+}
+
+func containsCard(object fyne.CanvasObject) bool {
+	if _, ok := object.(*widget.Card); ok {
+		return true
+	}
+	container, ok := object.(*fyne.Container)
+	if !ok {
+		return false
+	}
+	for _, child := range container.Objects {
+		if containsCard(child) {
+			return true
+		}
+	}
+	return false
 }
