@@ -5,6 +5,31 @@ import (
 	"testing"
 )
 
+func TestConfiguredPeerNodeID(t *testing.T) {
+	t.Setenv(directPeerNodeEnvironment, "4")
+	got, err := configuredPeerNodeID()
+	if err != nil || got != 4 {
+		t.Fatalf("configuredPeerNodeID() = %d, %v; want 4, nil", got, err)
+	}
+
+	t.Setenv(directPeerNodeEnvironment, "")
+	got, err = configuredPeerNodeID()
+	if err != nil || got != 0 {
+		t.Fatalf("unset configuredPeerNodeID() = %d, %v; want 0, nil", got, err)
+	}
+}
+
+func TestConfiguredPeerNodeIDRejectsInvalidValues(t *testing.T) {
+	for _, value := range []string{"0", "65535", "not-a-number"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv(directPeerNodeEnvironment, value)
+			if _, err := configuredPeerNodeID(); err == nil {
+				t.Fatalf("configuredPeerNodeID() accepted %q", value)
+			}
+		})
+	}
+}
+
 func TestOpenClientCreatesStableLocalProfile(t *testing.T) {
 	directory := t.TempDir()
 	first, err := openClient(directory)

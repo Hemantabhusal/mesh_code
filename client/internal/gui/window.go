@@ -31,12 +31,21 @@ type NodeConnector interface {
 	Register(context.Context, [8]byte, string) error
 }
 
+type DirectMessenger interface {
+	Send(context.Context, uint16, chat.Contact, string) (history.Message, error)
+	Sync(context.Context, uint16) (chat.SyncResult, error)
+}
+
 type Window struct {
 	window           fyne.Window
 	identity         *security.Identity
 	service          *chat.Service
 	node             NodeConnector
 	nodeSessionID    string
+	direct           DirectMessenger
+	connectedNodeID  uint16
+	sendInProgress   bool
+	syncInProgress   bool
 	profileDirectory string
 	contacts         []chat.Contact
 	selected         int
@@ -49,6 +58,7 @@ type Window struct {
 	status           *widget.Label
 	connectionDot    *canvas.Circle
 	connectionStatus *widget.Label
+	checkButton      *widget.Button
 }
 
 func NewWindow(
@@ -58,6 +68,7 @@ func NewWindow(
 	profileDirectory string,
 	node NodeConnector,
 	nodeSessionID string,
+	direct DirectMessenger,
 ) (*Window, error) {
 	contacts, err := service.Contacts()
 	if err != nil {
@@ -70,6 +81,7 @@ func NewWindow(
 		service:          service,
 		node:             node,
 		nodeSessionID:    nodeSessionID,
+		direct:           direct,
 		profileDirectory: profileDirectory,
 		contacts:         contacts,
 		selected:         -1,
@@ -87,6 +99,8 @@ func NewWindow(
 	view.composer.OnSubmitted = func(string) { view.sendCurrent() }
 	view.sendButton = widget.NewButtonWithIcon("Send", theme.MailSendIcon(), view.sendCurrent)
 	view.sendButton.Disable()
+	view.checkButton = widget.NewButton("Check messages", view.checkMessages)
+	view.checkButton.Disable()
 
 	window.SetContent(view.content())
 	window.Resize(fyne.NewSize(1040, 700))
@@ -113,7 +127,7 @@ func (w *Window) content() fyne.CanvasObject {
 	left := container.NewStack(leftSize, container.NewPadded(leftPanel))
 
 	w.connectionDot.Resize(fyne.NewSize(10, 10))
-	connectionStatus := container.NewHBox(w.connectionDot, w.connectionStatus)
+	connectionStatus := container.NewHBox(w.connectionDot, w.connectionStatus, w.checkButton)
 	header := container.NewBorder(nil, nil, nil, connectionStatus, w.conversationName)
 
 	w.status.Wrapping = fyne.TextWrapWord
@@ -136,6 +150,8 @@ func (w *Window) refreshNodeConnection() {
 		status, err := connectNode(ctx, w.node, w.identity, w.nodeSessionID)
 		fyne.Do(func() {
 			if err != nil {
+				w.connectedNodeID = 0
+				w.checkButton.Disable()
 				w.connectionDot.FillColor = color.NRGBA{R: 170, G: 74, B: 74, A: 255}
 				w.connectionDot.Refresh()
 				w.connectionStatus.SetText("Node offline")
@@ -145,6 +161,10 @@ func (w *Window) refreshNodeConnection() {
 			w.connectionDot.FillColor = color.NRGBA{R: 48, G: 143, B: 82, A: 255}
 			w.connectionDot.Refresh()
 			w.connectionStatus.SetText(fmt.Sprintf("Node %d connected", status.NodeID))
+			w.connectedNodeID = status.NodeID
+			if w.direct != nil && !w.syncInProgress {
+				w.checkButton.Enable()
+			}
 		})
 	}()
 }
@@ -198,8 +218,10 @@ func (w *Window) selectContact(index int) {
 	}
 	w.selected = index
 	w.conversationName.SetText(w.contacts[index].Name)
-	w.composer.Enable()
-	w.sendButton.Enable()
+	if !w.sendInProgress {
+		w.composer.Enable()
+		w.sendButton.Enable()
+	}
 	w.status.SetText("")
 	w.refreshConversation()
 }
@@ -209,14 +231,91 @@ func (w *Window) sendCurrent() {
 		w.status.SetText("Select a contact before sending.")
 		return
 	}
-	peerHash := w.contacts[w.selected].Card.UserHash
-	if _, err := w.service.Send(peerHash, w.composer.Text); err != nil {
-		w.status.SetText(err.Error())
+	if w.sendInProgress {
 		return
 	}
-	w.composer.SetText("")
-	w.status.SetText("Saved locally. Waiting for node.")
-	w.refreshConversation()
+	if w.direct == nil {
+		w.status.SetText("Direct peer node is not configured.")
+		return
+	}
+	if w.connectedNodeID == 0 {
+		w.status.SetText("Connect to a node before sending.")
+		return
+	}
+
+	peer := w.contacts[w.selected]
+	body := w.composer.Text
+	sourceNode := w.connectedNodeID
+	w.sendInProgress = true
+	w.sendButton.Disable()
+	w.composer.Disable()
+	w.status.SetText("Encrypting and submitting message...")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), nodeConnectionTimeout)
+		defer cancel()
+		message, err := w.direct.Send(ctx, sourceNode, peer, body)
+		fyne.Do(func() {
+			w.sendInProgress = false
+			if w.selected >= 0 && w.selected < len(w.contacts) {
+				w.sendButton.Enable()
+				w.composer.Enable()
+			}
+			if message.ID != "" || err == nil {
+				w.composer.SetText("")
+			}
+			w.refreshConversation()
+			if err != nil {
+				if message.ID != "" {
+					w.status.SetText("Waiting for node: " + err.Error())
+				} else {
+					w.status.SetText("Send failed: " + err.Error())
+				}
+				return
+			}
+			w.status.SetText("Queued on node.")
+		})
+	}()
+}
+
+func (w *Window) checkMessages() {
+	if w.syncInProgress {
+		return
+	}
+	if w.direct == nil {
+		w.status.SetText("Direct peer node is not configured.")
+		return
+	}
+	if w.connectedNodeID == 0 {
+		w.status.SetText("Connect to a node before checking messages.")
+		return
+	}
+
+	localNode := w.connectedNodeID
+	w.syncInProgress = true
+	w.checkButton.Disable()
+	w.status.SetText("Checking encrypted messages...")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), nodeConnectionTimeout)
+		defer cancel()
+		result, err := w.direct.Sync(ctx, localNode)
+		fyne.Do(func() {
+			w.syncInProgress = false
+			if w.connectedNodeID != 0 && w.direct != nil {
+				w.checkButton.Enable()
+			}
+			w.refreshConversation()
+			if err != nil {
+				w.status.SetText("Check messages failed: " + err.Error())
+				return
+			}
+			w.status.SetText(fmt.Sprintf(
+				"Checked messages: %d received, %d duplicate, %d rejected.",
+				result.Received,
+				result.Duplicates,
+				result.Rejected,
+			))
+		})
+	}()
 }
 
 func (w *Window) refreshConversation() {
@@ -266,6 +365,8 @@ func formatState(state history.State) string {
 		return "Sent"
 	case history.StateDelivered:
 		return "Delivered"
+	case history.StateReceived:
+		return "Received"
 	case history.StateFailed:
 		return "Failed"
 	case history.StateExpired:

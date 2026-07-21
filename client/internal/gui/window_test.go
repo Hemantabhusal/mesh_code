@@ -3,9 +3,11 @@ package gui
 import (
 	"context"
 	"errors"
-	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/chat"
@@ -23,6 +25,47 @@ type fakeNodeConnector struct {
 	registeredID  string
 }
 
+type fakeDirectMessenger struct {
+	sendStarted chan struct{}
+	sendRelease chan struct{}
+	sendResult  history.Message
+	sendError   error
+	sendSource  uint16
+	sendPeer    chat.Contact
+	sendBody    string
+	syncResult  chat.SyncResult
+	syncError   error
+	syncCalls   int
+	syncNode    uint16
+}
+
+func (f *fakeDirectMessenger) Send(
+	_ context.Context,
+	sourceNode uint16,
+	peer chat.Contact,
+	body string,
+) (history.Message, error) {
+	f.sendSource = sourceNode
+	f.sendPeer = peer
+	f.sendBody = body
+	if f.sendStarted != nil {
+		close(f.sendStarted)
+	}
+	if f.sendRelease != nil {
+		<-f.sendRelease
+	}
+	return f.sendResult, f.sendError
+}
+
+func (f *fakeDirectMessenger) Sync(
+	_ context.Context,
+	localNode uint16,
+) (chat.SyncResult, error) {
+	f.syncCalls++
+	f.syncNode = localNode
+	return f.syncResult, f.syncError
+}
+
 func (f *fakeNodeConnector) Status(context.Context) (nodeapi.Status, error) {
 	return f.status, f.statusError
 }
@@ -37,7 +80,7 @@ func (f *fakeNodeConnector) Register(
 	return f.registerError
 }
 
-func TestWindowSendsMessageToSelectedContact(t *testing.T) {
+func TestWindowRequiresDirectConfigurationBeforeSending(t *testing.T) {
 	directory := t.TempDir()
 	historyStore, err := history.Open(directory)
 	if err != nil {
@@ -55,18 +98,18 @@ func TestWindowSendsMessageToSelectedContact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateIdentity(peer) error = %v", err)
 	}
-	imagePath := filepath.Join(t.TempDir(), "peer.png")
-	if err := contact.WriteQRImage(imagePath, contact.NewCard(peerIdentity)); err != nil {
-		t.Fatalf("WriteQRImage() error = %v", err)
+	peerCard := contact.NewCard(peerIdentity)
+	if err := contactStore.Save(peerCard); err != nil {
+		t.Fatalf("Save(peer) error = %v", err)
 	}
-	if _, err := service.ImportContact(imagePath, "Sachin"); err != nil {
-		t.Fatalf("ImportContact() error = %v", err)
+	if err := historyStore.SetContactName(peerCard.UserHash, "Sachin"); err != nil {
+		t.Fatalf("SetContactName(peer) error = %v", err)
 	}
 
 	application := test.NewApp()
 	defer application.Quit()
 	fyneWindow := application.NewWindow("Mesh")
-	view, err := NewWindow(fyneWindow, localIdentity, service, directory, nil, "")
+	view, err := NewWindow(fyneWindow, localIdentity, service, directory, nil, "", nil)
 	if err != nil {
 		t.Fatalf("NewWindow() error = %v", err)
 	}
@@ -82,11 +125,14 @@ func TestWindowSendsMessageToSelectedContact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Messages() error = %v", err)
 	}
-	if len(messages) != 1 || messages[0].State != history.StateWaitingForNode {
-		t.Fatalf("messages = %#v, want one waiting message", messages)
+	if len(messages) != 0 {
+		t.Fatalf("messages = %#v, want none without direct configuration", messages)
 	}
-	if view.composer.Text != "" {
-		t.Fatalf("composer text = %q, want empty", view.composer.Text)
+	if view.status.Text != "Direct peer node is not configured." {
+		t.Fatalf("status = %q", view.status.Text)
+	}
+	if view.composer.Text != "Meet at the main gate" {
+		t.Fatalf("composer text = %q, want preserved input", view.composer.Text)
 	}
 }
 
@@ -105,7 +151,7 @@ func TestWindowRequiresContactBeforeSending(t *testing.T) {
 
 	application := test.NewApp()
 	defer application.Quit()
-	view, err := NewWindow(application.NewWindow("Mesh"), identity, service, directory, nil, "")
+	view, err := NewWindow(application.NewWindow("Mesh"), identity, service, directory, nil, "", nil)
 	if err != nil {
 		t.Fatalf("NewWindow() error = %v", err)
 	}
@@ -115,6 +161,134 @@ func TestWindowRequiresContactBeforeSending(t *testing.T) {
 	if view.status.Text != "Select a contact before sending." {
 		t.Fatalf("status = %q", view.status.Text)
 	}
+}
+
+func TestWindowSendsDirectMessageAsynchronously(t *testing.T) {
+	view, service, cleanup := newWindowWithContact(t)
+	defer cleanup()
+	direct := &fakeDirectMessenger{
+		sendStarted: make(chan struct{}),
+		sendRelease: make(chan struct{}),
+		sendResult:  history.Message{State: history.StateQueuedOnNode},
+	}
+	view.direct = direct
+	view.connectedNodeID = 1
+	view.selectContact(0)
+	view.composer.SetText("encrypted hello")
+
+	view.sendCurrent()
+	select {
+	case <-direct.sendStarted:
+	case <-time.After(time.Second):
+		t.Fatal("direct send did not start asynchronously")
+	}
+	if !view.sendButton.Disabled() {
+		t.Fatal("send button remained enabled during send")
+	}
+	close(direct.sendRelease)
+	waitForGUI(t, func() bool { return view.status.Text == "Queued on node." })
+
+	if direct.sendSource != 1 || direct.sendPeer.Card.UserHash != view.contacts[0].Card.UserHash ||
+		direct.sendBody != "encrypted hello" {
+		t.Fatalf("direct send = node %d, peer %#v, body %q", direct.sendSource, direct.sendPeer, direct.sendBody)
+	}
+	if view.composer.Text != "" || view.sendButton.Disabled() {
+		t.Fatal("successful send did not restore the composer")
+	}
+	_ = service
+}
+
+func TestWindowReportsFailedDirectSend(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+	direct := &fakeDirectMessenger{
+		sendResult: history.Message{ID: "saved", State: history.StateWaitingForNode},
+		sendError:  errors.New("node unavailable"),
+	}
+	view.direct = direct
+	view.connectedNodeID = 1
+	view.selectContact(0)
+	view.composer.SetText("save before submit")
+
+	view.sendCurrent()
+	waitForGUI(t, func() bool { return strings.Contains(view.status.Text, "node unavailable") })
+	if !strings.Contains(view.status.Text, "Waiting for node") {
+		t.Fatalf("status = %q, want waiting state and error", view.status.Text)
+	}
+}
+
+func TestWindowChecksMessagesOnlyWhenConnected(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+	direct := &fakeDirectMessenger{syncResult: chat.SyncResult{
+		Received: 2, Duplicates: 1, Rejected: 1,
+	}}
+	view.direct = direct
+
+	view.checkMessages()
+	if direct.syncCalls != 0 {
+		t.Fatal("message sync ran without a registered node")
+	}
+	view.connectedNodeID = 4
+	view.checkMessages()
+	waitForGUI(t, func() bool { return direct.syncCalls == 1 })
+	waitForGUI(t, func() bool { return strings.Contains(view.status.Text, "2 received") })
+	if direct.syncNode != 4 || !strings.Contains(view.status.Text, "1 duplicate") ||
+		!strings.Contains(view.status.Text, "1 rejected") {
+		t.Fatalf("sync node/status = %d, %q", direct.syncNode, view.status.Text)
+	}
+}
+
+func newWindowWithContact(t *testing.T) (*Window, *chat.Service, func()) {
+	t.Helper()
+	directory := t.TempDir()
+	historyStore, err := history.Open(directory)
+	if err != nil {
+		t.Fatalf("history.Open() error = %v", err)
+	}
+	contactStore := contact.NewStore(directory)
+	service := chat.NewService(contactStore, historyStore)
+	localIdentity, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity(local) error = %v", err)
+	}
+	peerIdentity, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity(peer) error = %v", err)
+	}
+	peerCard := contact.NewCard(peerIdentity)
+	if err := contactStore.Save(peerCard); err != nil {
+		t.Fatalf("Save(peer) error = %v", err)
+	}
+	if err := historyStore.SetContactName(peerCard.UserHash, "Peer"); err != nil {
+		t.Fatalf("SetContactName(peer) error = %v", err)
+	}
+
+	application := test.NewApp()
+	view, err := NewWindow(
+		application.NewWindow("Mesh"), localIdentity, service, directory, nil, "", nil)
+	if err != nil {
+		application.Quit()
+		historyStore.Close()
+		t.Fatalf("NewWindow() error = %v", err)
+	}
+	return view, service, func() {
+		application.Quit()
+		_ = historyStore.Close()
+	}
+}
+
+func waitForGUI(t *testing.T, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		fyne.DoAndWait(func() {})
+		if condition() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("timed out waiting for GUI update")
 }
 
 func TestConnectNodeRequiresReadyStatusAndRegistration(t *testing.T) {

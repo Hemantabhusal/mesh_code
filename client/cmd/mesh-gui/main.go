@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"fyne.io/fyne/v2/app"
@@ -20,8 +21,9 @@ import (
 )
 
 const (
-	nodeURLEnvironment = "MESH_NODE_URL"
-	defaultNodeURL     = "http://192.168.4.1"
+	nodeURLEnvironment        = "MESH_NODE_URL"
+	directPeerNodeEnvironment = "MESH_DIRECT_PEER_NODE_ID"
+	defaultNodeURL            = "http://192.168.4.1"
 )
 
 type localClient struct {
@@ -52,6 +54,20 @@ func main() {
 	if err != nil {
 		exitWithError("create client session", err)
 	}
+	peerNodeID, err := configuredPeerNodeID()
+	if err != nil {
+		exitWithError("configure direct peer node", err)
+	}
+	var direct gui.DirectMessenger
+	if peerNodeID != 0 {
+		direct = chat.NewDirectService(
+			client.identity,
+			contact.NewStore(profileDirectory),
+			client.history,
+			nodeClient,
+			peerNodeID,
+		)
+	}
 	if _, err := gui.NewWindow(
 		window,
 		client.identity,
@@ -59,10 +75,23 @@ func main() {
 		profileDirectory,
 		nodeClient,
 		clientSessionID,
+		direct,
 	); err != nil {
 		exitWithError("create desktop window", err)
 	}
 	window.ShowAndRun()
+}
+
+func configuredPeerNodeID() (uint16, error) {
+	configured := strings.TrimSpace(os.Getenv(directPeerNodeEnvironment))
+	if configured == "" {
+		return 0, nil
+	}
+	parsed, err := strconv.ParseUint(configured, 10, 16)
+	if err != nil || parsed == 0 || parsed == uint64(^uint16(0)) {
+		return 0, fmt.Errorf("%s must be a node ID from 1 to 65534", directPeerNodeEnvironment)
+	}
+	return uint16(parsed), nil
 }
 
 func configuredNodeURL() string {
