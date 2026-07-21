@@ -1,7 +1,7 @@
 NODE ?= node_a
-PORT ?= /dev/ttyUSB0
+PORT ?=
 
-.PHONY: test vet client gui firmware firmware-upload firmware-monitor firmware-protocol firmware-routing firmware-phase0 verify
+.PHONY: test vet client gui firmware check-port firmware-upload firmware-monitor firmware-protocol firmware-routing verify
 
 test:
 	cd client && go test ./...
@@ -17,10 +17,13 @@ gui:
 firmware:
 	pio run --project-dir firmware
 
-firmware-upload:
+check-port:
+	@test -n "$(PORT)" || (echo "PORT is required, for example PORT=/dev/ttyUSB1"; exit 1)
+
+firmware-upload: check-port
 	pio run --project-dir firmware -e $(NODE) -t upload --upload-port $(PORT)
 
-firmware-monitor:
+firmware-monitor: check-port
 	pio device monitor -p $(PORT) -b 115200
 
 firmware-protocol:
@@ -35,10 +38,4 @@ firmware-routing:
 		-o /tmp/mesh_routing_test
 	/tmp/mesh_routing_test
 
-firmware-phase0:
-	g++ -std=c++17 -Wall -Wextra -Wpedantic -Ifirmware/include \
-		firmware/test/phase0_probe_test.cpp firmware/src/phase0.cpp \
-		-o /tmp/mesh_phase0_test
-	/tmp/mesh_phase0_test
-
-verify: test vet firmware-protocol firmware-routing firmware-phase0 firmware
+verify: test vet firmware-protocol firmware-routing firmware

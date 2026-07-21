@@ -22,7 +22,7 @@ protocol/    Language-independent packet specification
 - A portable bounded ETX selector that compares direct and one-relay candidates without fixed relay ordering.
 - Durable client-side waiting state before an encrypted packet is accepted by a node.
 - A PlatformIO firmware target that compiles for the Heltec WiFi LoRa 32 V3.
-- A Phase 0 SX1262 diagnostic that exchanges numbered protocol packets, returns acknowledgements, applies CAD with bounded random backoff, and reports PDR, RSSI, SNR, and round-trip time.
+- A verified SX1262 transport with continuous reception, CAD, bounded random backoff, and RSSI/SNR reporting.
 
 Messages created in the GUI currently remain in the truthful `waiting_for_node` state. The route-scoring core is host-tested, but LoRa observations, route discovery, the local HTTP API, persistent node queue, relay forwarding, mailbox delivery, and route repair still require Heltec integration and field validation.
 
@@ -77,11 +77,11 @@ Run the full available verification suite:
 make verify
 ```
 
-## Phase 0 Hardware Validation
+## Hardware Baseline
 
-The Phase 0 firmware uses one shared implementation with four PlatformIO environments: `node_a`, `node_b`, `node_c`, and `node_z`. Each node listens and responds by default. Any node can start a directional test from its serial console.
+Phase 0 is complete. All four Heltec boards transmitted and received successfully, the C/Z pair achieved 100% PDR in both 100-packet directions, and a controlled contention test confirmed CAD with randomized backoff. Detailed evidence is recorded in `actual_progress.md`.
 
-The initial radio profile is:
+The verified radio profile is:
 
 ```text
 Frequency:        866.0 MHz
@@ -93,41 +93,16 @@ Preamble:         8 symbols
 Sync word:        private LoRa sync word
 ```
 
-Attach the correct antenna before powering or flashing a board. Label the physical boards before assigning firmware IDs. Flash one board at a time:
+Attach the correct antenna before powering or flashing a board. The PlatformIO environments assign numeric test IDs; labels such as A, B, C and Z are physical topology labels and are not transmitted as node names. Flash a selected profile by supplying the serial port detected on the current machine:
 
 ```bash
-make firmware-upload NODE=node_a PORT=/dev/ttyUSB0
-make firmware-upload NODE=node_b PORT=/dev/ttyUSB0
-make firmware-upload NODE=node_c PORT=/dev/ttyUSB0
-make firmware-upload NODE=node_z PORT=/dev/ttyUSB0
+make firmware-upload NODE=node_a PORT=<serial-port>
 ```
 
-The OLED is intentionally not used during this radio validation, so a blank display after flashing is expected. Open the serial console for the board connected to the laptop:
+The firmware does not depend on a USB device name at runtime. Serial paths are used only for flashing and diagnostics and may change whenever boards are reconnected. The current production bootstrap initializes the radio, listens continuously, validates received packet headers and reports packet metadata over serial.
+
+Open the serial console when diagnostics are needed:
 
 ```bash
-make firmware-monitor PORT=/dev/ttyUSB0
+make firmware-monitor PORT=<serial-port>
 ```
-
-Available commands are:
-
-```text
-help
-status
-probe <destination_node> <packet_count>
-```
-
-For a short A-to-B check, power Node B and enter this on Node A:
-
-```text
-probe 2 10
-```
-
-For the Phase 0 measurement, use:
-
-```text
-probe 2 100
-```
-
-The initiating node reports each acknowledgement and prints a final summary containing transmitted packets, acknowledged packets, timeouts, CAD-busy observations, PDR, and round-trip time. Test the reverse direction by opening Node B's console and entering `probe 1 100` while Node A is powered.
-
-Successful compilation is not evidence of radio delivery. Record the measured result in `actual_progress.md` only after the physical test completes.
