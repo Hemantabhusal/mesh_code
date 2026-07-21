@@ -1,15 +1,13 @@
 NODE ?= node_a
 PORT ?=
 
-.PHONY: test vet client gui firmware check-port firmware-upload firmware-monitor firmware-protocol firmware-routing firmware-local-api verify
+.PHONY: test vet gui firmware check-port firmware-upload firmware-monitor firmware-protocol firmware-routing firmware-local-api verify
 
 test:
 	cd client && go test ./...
 
 vet:
 	cd client && go vet ./...
-
-client: gui
 
 gui:
 	cd client && LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 go run -tags migrated_fynedo ./cmd/mesh-gui

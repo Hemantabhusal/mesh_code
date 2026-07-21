@@ -41,7 +41,7 @@ Messages created in the GUI currently remain in the truthful `waiting_for_node` 
 Run the desktop client:
 
 ```bash
-make client
+make gui
 ```
 
 Use **My QR** in the desktop client to display or save your public contact identity. Use **Add Contact** to import another user's QR from a PNG or JPEG image. A QR image contains only the X25519 public key and its derived user hash; the private key never leaves the local client profile.
