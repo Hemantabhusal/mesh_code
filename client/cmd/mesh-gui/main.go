@@ -21,9 +21,10 @@ import (
 )
 
 const (
-	nodeURLEnvironment        = "MESH_NODE_URL"
-	directPeerNodeEnvironment = "MESH_DIRECT_PEER_NODE_ID"
-	defaultNodeURL            = "http://192.168.4.1"
+	nodeURLEnvironment          = "MESH_NODE_URL"
+	directPeerNodeEnvironment   = "MESH_DIRECT_PEER_NODE_ID"
+	profileDirectoryEnvironment = "MESH_PROFILE_DIR"
+	defaultNodeURL              = "http://192.168.4.1"
 )
 
 type localClient struct {
@@ -33,11 +34,10 @@ type localClient struct {
 }
 
 func main() {
-	configDirectory, err := os.UserConfigDir()
+	profileDirectory, err := configuredProfileDirectory()
 	if err != nil {
-		exitWithError("locate user configuration directory", err)
+		exitWithError("configure client profile", err)
 	}
-	profileDirectory := filepath.Join(configDirectory, "mesh-client")
 	client, err := openClient(profileDirectory)
 	if err != nil {
 		exitWithError("open local client", err)
@@ -80,6 +80,23 @@ func main() {
 		exitWithError("create desktop window", err)
 	}
 	window.ShowAndRun()
+}
+
+func configuredProfileDirectory() (string, error) {
+	configured := strings.TrimSpace(os.Getenv(profileDirectoryEnvironment))
+	if configured != "" {
+		configured = filepath.Clean(configured)
+		if !filepath.IsAbs(configured) {
+			return "", fmt.Errorf("%s must be an absolute path", profileDirectoryEnvironment)
+		}
+		return configured, nil
+	}
+
+	configDirectory, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("locate user configuration directory: %w", err)
+	}
+	return filepath.Join(configDirectory, "mesh-client"), nil
 }
 
 func configuredPeerNodeID() (uint16, error) {

@@ -2,8 +2,44 @@ package main
 
 import (
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"testing"
 )
+
+func TestConfiguredProfileDirectoryUsesExplicitPath(t *testing.T) {
+	want := filepath.Join(t.TempDir(), "A profile")
+	t.Setenv(profileDirectoryEnvironment, "  "+want+"  ")
+
+	got, err := configuredProfileDirectory()
+	if err != nil {
+		t.Fatalf("configuredProfileDirectory() error = %v", err)
+	}
+	if got != want {
+		t.Fatalf("configuredProfileDirectory() = %q, want %q", got, want)
+	}
+}
+
+func TestConfiguredProfileDirectoryUsesOSDefault(t *testing.T) {
+	t.Setenv(profileDirectoryEnvironment, "")
+	configDirectory, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("os.UserConfigDir() error = %v", err)
+	}
+	want := filepath.Join(configDirectory, "mesh-client")
+
+	got, err := configuredProfileDirectory()
+	if err != nil || got != want {
+		t.Fatalf("configuredProfileDirectory() = %q, %v; want %q, nil", got, err, want)
+	}
+}
+
+func TestConfiguredProfileDirectoryRejectsRelativePath(t *testing.T) {
+	t.Setenv(profileDirectoryEnvironment, filepath.Join("relative", "profile"))
+	if _, err := configuredProfileDirectory(); err == nil {
+		t.Fatal("configuredProfileDirectory() accepted a relative path")
+	}
+}
 
 func TestConfiguredPeerNodeID(t *testing.T) {
 	t.Setenv(directPeerNodeEnvironment, "4")

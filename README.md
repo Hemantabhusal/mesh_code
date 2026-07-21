@@ -57,14 +57,18 @@ other node as the direct peer. From the repository root, launch the Node A user
 while connected to `MeshNode-1` with:
 
 ```bash
-XDG_CONFIG_HOME="$HOME/.config/mesh-client-a" MESH_DIRECT_PEER_NODE_ID=4 make gui
+MESH_PROFILE_DIR="$HOME/.config/mesh-client-a/mesh-client" \
+MESH_DIRECT_PEER_NODE_ID=4 \
+make gui
 ```
 
 After manually switching the laptop to `MeshNode-4`, launch the Node Z user
 with:
 
 ```bash
-XDG_CONFIG_HOME="$HOME/.config/mesh-client-z" MESH_DIRECT_PEER_NODE_ID=1 make gui
+MESH_PROFILE_DIR="$HOME/.config/mesh-client-z/mesh-client" \
+MESH_DIRECT_PEER_NODE_ID=1 \
+make gui
 ```
 
 Exchange the two public contact QR images once. Use **Check messages** on the
@@ -75,11 +79,34 @@ Use **My QR** in the desktop client to display or save your public contact ident
 
 ## Local Data
 
-The client stores its SQLite database as `mesh-client/mesh.db` inside the operating system's user configuration directory:
+The client stores its SQLite database as `mesh-client/mesh.db` inside the operating system's user configuration directory by default:
 
-- Linux: `~/.config/mesh-client/mesh.db`, unless `XDG_CONFIG_HOME` is set
+- Linux: `~/.config/mesh-client/mesh.db`
 - Windows: `%AppData%\mesh-client\mesh.db`
 - macOS: `~/Library/Application Support/mesh-client/mesh.db`
+
+Set `MESH_PROFILE_DIR` to an absolute path to select a separate profile on any
+supported operating system. The identity, `contacts.json`, generated QR image,
+and `mesh.db` are stored directly in that directory. Relative paths are
+rejected.
+
+Windows PowerShell development launch:
+
+```powershell
+cd client
+$env:MESH_PROFILE_DIR = "$env:APPDATA\mesh-client-a"
+$env:MESH_DIRECT_PEER_NODE_ID = "4"
+go run -tags migrated_fynedo ./cmd/mesh-gui
+```
+
+macOS development launch:
+
+```bash
+cd client
+MESH_PROFILE_DIR="$HOME/Library/Application Support/mesh-client-a" \
+MESH_DIRECT_PEER_NODE_ID=4 \
+go run -tags migrated_fynedo ./cmd/mesh-gui
+```
 
 The database contains friendly contact names and local chat history. Public contact cards are stored beside it in `contacts.json`, while the private identity remains in the same protected client profile. These files should not be shared or committed.
 
