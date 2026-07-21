@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStorePersistsContactNameAndOutgoingMessage(t *testing.T) {
@@ -97,5 +98,119 @@ func TestContactNameUsesShortHashWhenNoAliasExists(t *testing.T) {
 	}
 	if name != "Contact 44556677" {
 		t.Fatalf("fallback name = %q, want %q", name, "Contact 44556677")
+	}
+}
+
+func TestUpdateOutgoingStateRequiresExpectedState(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer store.Close()
+
+	message, err := store.AddOutgoing("0011223344556677", "hello")
+	if err != nil {
+		t.Fatalf("AddOutgoing() error = %v", err)
+	}
+	if err := store.UpdateOutgoingState(
+		message.ID,
+		StateWaitingForNode,
+		StateQueuedOnNode,
+	); err != nil {
+		t.Fatalf("UpdateOutgoingState() error = %v", err)
+	}
+	if err := store.UpdateOutgoingState(
+		message.ID,
+		StateWaitingForNode,
+		StateQueuedOnNode,
+	); err == nil {
+		t.Fatal("UpdateOutgoingState() accepted a stale expected state")
+	}
+
+	messages, err := store.Messages(message.PeerHash)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 1 || messages[0].State != StateQueuedOnNode {
+		t.Fatalf("messages = %#v, want one queued message", messages)
+	}
+}
+
+func TestAddIncomingRejectsReplayBySenderAndMessageID(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer store.Close()
+
+	const senderHash = "0011223344556677"
+	const otherSender = "8899aabbccddeeff"
+	const messageID = "000102030405060708090a0b0c0d0e0f"
+	sentAt := time.UnixMilli(10).UTC()
+
+	first, inserted, err := store.AddIncoming(senderHash, messageID, "hello", sentAt)
+	if err != nil {
+		t.Fatalf("first AddIncoming() error = %v", err)
+	}
+	if !inserted || first.Direction != DirectionIncoming || first.State != StateReceived {
+		t.Fatalf("first incoming = %#v, inserted = %v", first, inserted)
+	}
+	if first.PeerHash != senderHash || first.Body != "hello" || !first.CreatedAt.Equal(sentAt) {
+		t.Fatalf("first incoming fields = %#v", first)
+	}
+
+	_, inserted, err = store.AddIncoming(senderHash, messageID, "replay", sentAt)
+	if err != nil {
+		t.Fatalf("duplicate AddIncoming() error = %v", err)
+	}
+	if inserted {
+		t.Fatal("AddIncoming() inserted a replay")
+	}
+
+	_, inserted, err = store.AddIncoming(otherSender, messageID, "same ID, other sender", sentAt)
+	if err != nil || !inserted {
+		t.Fatalf("other sender inserted = %v, error = %v", inserted, err)
+	}
+
+	messages, err := store.Messages(senderHash)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 1 || messages[0].Body != "hello" {
+		t.Fatalf("sender messages = %#v, want original only", messages)
+	}
+}
+
+func TestAddIncomingRejectsInvalidInput(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer store.Close()
+
+	tests := []struct {
+		name      string
+		peerHash  string
+		messageID string
+		body      string
+		sentAt    time.Time
+	}{
+		{name: "invalid peer", peerHash: "bad", messageID: strings.Repeat("0", 32), body: "hello", sentAt: time.UnixMilli(1)},
+		{name: "invalid message ID", peerHash: "0011223344556677", messageID: "bad", body: "hello", sentAt: time.UnixMilli(1)},
+		{name: "blank body", peerHash: "0011223344556677", messageID: strings.Repeat("0", 32), body: " ", sentAt: time.UnixMilli(1)},
+		{name: "oversized body", peerHash: "0011223344556677", messageID: strings.Repeat("0", 32), body: strings.Repeat("x", MaxMessageBytes+1), sentAt: time.UnixMilli(1)},
+		{name: "negative timestamp", peerHash: "0011223344556677", messageID: strings.Repeat("0", 32), body: "hello", sentAt: time.UnixMilli(-1)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if _, _, err := store.AddIncoming(
+				test.peerHash,
+				test.messageID,
+				test.body,
+				test.sentAt,
+			); err == nil {
+				t.Fatal("AddIncoming() accepted invalid input")
+			}
+		})
 	}
 }

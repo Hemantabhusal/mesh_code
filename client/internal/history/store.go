@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
@@ -33,6 +34,7 @@ const (
 	StateQueuedOnNode   State = "queued_on_node"
 	StateSent           State = "sent"
 	StateDelivered      State = "delivered"
+	StateReceived       State = "received"
 	StateFailed         State = "failed"
 	StateExpired        State = "expired"
 )
@@ -153,6 +155,88 @@ func (s *Store) AddOutgoing(peerHash, body string) (Message, error) {
 	return message, nil
 }
 
+// UpdateOutgoingState applies a compare-and-set transition so stale callers
+// cannot overwrite a newer delivery state.
+func (s *Store) UpdateOutgoingState(id string, expected, next State) error {
+	if err := validateMessageID(id); err != nil {
+		return err
+	}
+	if !validState(expected) || !validState(next) || expected == next {
+		return fmt.Errorf("invalid message state transition from %q to %q", expected, next)
+	}
+	result, err := s.database.Exec(`
+		UPDATE messages
+		SET state = ?
+		WHERE id = ? AND direction = ? AND state = ?
+	`, next, strings.ToLower(id), DirectionOutgoing, expected)
+	if err != nil {
+		return fmt.Errorf("update outgoing message state: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("read updated message count: %w", err)
+	}
+	if updated != 1 {
+		return fmt.Errorf("outgoing message %s is not in state %q", id, expected)
+	}
+	return nil
+}
+
+// AddIncoming stores an authenticated plaintext once for each sender and
+// network message ID. The composite row key doubles as persistent replay state.
+func (s *Store) AddIncoming(
+	peerHash string,
+	messageID string,
+	body string,
+	sentAt time.Time,
+) (Message, bool, error) {
+	if err := validateUserHash(peerHash); err != nil {
+		return Message{}, false, err
+	}
+	if err := validateMessageID(messageID); err != nil {
+		return Message{}, false, err
+	}
+	if strings.TrimSpace(body) == "" {
+		return Message{}, false, fmt.Errorf("message cannot be empty")
+	}
+	if !utf8.ValidString(body) {
+		return Message{}, false, fmt.Errorf("message must contain valid UTF-8")
+	}
+	if len([]byte(body)) > MaxMessageBytes {
+		return Message{}, false, fmt.Errorf("message exceeds %d bytes", MaxMessageBytes)
+	}
+	if sentAt.UnixMilli() < 0 {
+		return Message{}, false, fmt.Errorf("message timestamp precedes Unix epoch")
+	}
+
+	peerHash = strings.ToLower(peerHash)
+	messageID = strings.ToLower(messageID)
+	message := Message{
+		ID:        peerHash + ":" + messageID,
+		PeerHash:  peerHash,
+		Direction: DirectionIncoming,
+		Body:      body,
+		State:     StateReceived,
+		CreatedAt: sentAt.UTC().Truncate(time.Millisecond),
+	}
+	result, err := s.database.Exec(`
+		INSERT OR IGNORE INTO messages
+			(id, peer_hash, direction, body, state, created_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, message.ID, message.PeerHash, message.Direction, message.Body, message.State, message.CreatedAt.UnixMilli())
+	if err != nil {
+		return Message{}, false, fmt.Errorf("store incoming message: %w", err)
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return Message{}, false, fmt.Errorf("read inserted message count: %w", err)
+	}
+	if inserted == 0 {
+		return Message{}, false, nil
+	}
+	return message, true, nil
+}
+
 func (s *Store) Messages(peerHash string) ([]Message, error) {
 	if err := validateUserHash(peerHash); err != nil {
 		return nil, err
@@ -223,6 +307,29 @@ func validateUserHash(userHash string) error {
 		return fmt.Errorf("user hash must contain exactly 16 hexadecimal characters")
 	}
 	return nil
+}
+
+func validateMessageID(messageID string) error {
+	decoded, err := hex.DecodeString(messageID)
+	if err != nil || len(decoded) != 16 {
+		return fmt.Errorf("message ID must contain exactly 32 hexadecimal characters")
+	}
+	return nil
+}
+
+func validState(state State) bool {
+	switch state {
+	case StateWaitingForNode,
+		StateQueuedOnNode,
+		StateSent,
+		StateDelivered,
+		StateReceived,
+		StateFailed,
+		StateExpired:
+		return true
+	default:
+		return false
+	}
 }
 
 func newMessageID() (string, error) {
