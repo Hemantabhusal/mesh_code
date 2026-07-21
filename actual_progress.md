@@ -16,7 +16,7 @@
 | Phase | Status | Verified boundary |
 |---:|---|---|
 | 0. Hardware and raw LoRa | Complete | Four boards tested; 100-packet bidirectional PDR and CAD/backoff verified. |
-| 1. Wi-Fi AP and local API | Not started | No firmware HTTP API or client-to-node connection exists. |
+| 1. Wi-Fi AP and local API | Complete | Go client completed status, registration, authenticated send and empty pull against physical Nodes A and Z. |
 | 2. Identity, E2EE and direct messaging | Software foundation | Client identity, contact exchange, HPKE and packet codecs pass host tests. |
 | 3. Mailbox, ACK and offline queue | Partially designed | Client history states exist; persistent node queue and mailbox are not implemented. |
 | 4. Multiple users per node | Not started | Multi-client node behavior is not implemented. |
@@ -51,16 +51,30 @@
 - Host-tested bounded ETX selection for direct and one-relay candidates.
 - Truthful client-side waiting state before a node accepts an outbound packet.
 
-This software is a tested foundation, not an end-to-end implementation. The local node API, persistent node queue, mailbox delivery, relay forwarding and route repair still require hardware integration.
+This software is a tested foundation, not an end-to-end implementation. The local node API is physically verified; persistent node queues, mailbox delivery, relay forwarding and route repair remain later-phase work.
+
+## Phase 1 Summary
+
+**Objective:** Establish a bounded local client-to-node API without claiming LoRa delivery or durable custody.
+
+**Implementation:** Each node starts a WPA2 access point and a versioned HTTP API for status, registration, authenticated volatile send and mailbox pull. The Go client uses explicit timeouts and reports a connection only after status and registration succeed. Accepted local packets remain volatile and are logged only as metadata; Phase 1 does not transmit them over LoRa.
+
+**Final evidence:**
+
+| Test | Result |
+|---|---|
+| Node A (`/dev/ttyUSB1`) | `MeshNode-1`, node ID 1, `radio_ready=true`; hardware API test passed in 0.09 s |
+| Node Z (`/dev/ttyUSB0`) | `MeshNode-4`, node ID 4, `radio_ready=true`; hardware API test passed in 0.06 s |
+| Authentication | Unauthenticated `/v1/pull` returned HTTP 401 on both nodes |
+| Firmware observation | `LOCAL_PACKET_ACCEPTED` logged on both nodes without plaintext |
+| Host validation | Registration replacement, malformed/oversized packets, sender mismatch and bounded queue behavior passed |
+| Build coverage | Node A, B, C and Z PlatformIO profiles compiled successfully; A and Z were flashed and physically tested |
+
+**Outcome:** Phase 1 passed its exit condition on two physical nodes. Radio initialization remained healthy while Wi-Fi and HTTP were active. Actual LoRa forwarding of client packets, persistent custody and mailbox delivery are intentionally not claimed by this phase.
 
 ## Next Milestone
 
-Phase 1 will add the smallest useful client-to-node boundary:
-
-1. Define the local HTTP API contract.
-2. Start a node-specific Wi-Fi access point.
-3. Implement status, send and pull endpoints.
-4. Verify that the Go client can exchange opaque packet blobs with a node.
+Manually review the Phase 1 design and code before beginning Phase 2 integration.
 
 ## Entry Template
 

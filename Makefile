@@ -1,7 +1,7 @@
 NODE ?= node_a
 PORT ?=
 
-.PHONY: test vet client gui firmware check-port firmware-upload firmware-monitor firmware-protocol firmware-routing verify
+.PHONY: test vet client gui firmware check-port firmware-upload firmware-monitor firmware-protocol firmware-routing firmware-local-api verify
 
 test:
 	cd client && go test ./...
@@ -38,4 +38,10 @@ firmware-routing:
 		-o /tmp/mesh_routing_test
 	/tmp/mesh_routing_test
 
-verify: test vet firmware-protocol firmware-routing firmware
+firmware-local-api:
+	g++ -std=c++17 -Wall -Wextra -Wpedantic -Ifirmware/include \
+		firmware/test/local_api_state_test.cpp firmware/src/local_api_state.cpp \
+		firmware/src/protocol.cpp -o /tmp/mesh_local_api_state_test
+	/tmp/mesh_local_api_state_test
+
+verify: test vet firmware-protocol firmware-routing firmware-local-api firmware

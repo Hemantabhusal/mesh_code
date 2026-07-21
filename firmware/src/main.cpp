@@ -4,12 +4,14 @@
 #include <cstdint>
 
 #include "mesh/config.hpp"
+#include "mesh/local_api.hpp"
 #include "mesh/protocol.hpp"
 #include "mesh/radio.hpp"
 
 namespace {
 
 mesh::radio::Sx1262Transport radio_transport;
+mesh::local_api::LocalApiService local_api;
 
 void start_receiving() {
     const auto state = radio_transport.start_receiving();
@@ -57,6 +59,27 @@ void handle_received_packet() {
     start_receiving();
 }
 
+void handle_local_packet() {
+    std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+    std::size_t length = 0;
+    if (!local_api.pop_outbound(packet.data(), packet.size(), length)) {
+        return;
+    }
+
+    mesh::protocol::Header header{};
+    std::uint16_t payload_length = 0;
+    if (!mesh::protocol::decode_header(packet.data(), length, header, payload_length)) {
+        Serial.println("LOCAL_PACKET_INVALID");
+        return;
+    }
+    Serial.printf(
+        "LOCAL_PACKET_ACCEPTED source=%u destination=%u type=%u length=%u\n",
+        header.source_node,
+        header.destination_node,
+        static_cast<unsigned>(header.type),
+        static_cast<unsigned>(length));
+}
+
 }  // namespace
 
 void setup() {
@@ -78,9 +101,15 @@ void setup() {
     }
 
     start_receiving();
+    if (!local_api.begin(true)) {
+        Serial.println("WIFI_AP_FAILED");
+    }
     Serial.println("NODE_READY");
 }
 
 void loop() {
+    local_api.poll();
     handle_received_packet();
+    handle_local_packet();
+    delay(1);
 }

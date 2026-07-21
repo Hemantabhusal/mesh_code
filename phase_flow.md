@@ -196,6 +196,23 @@ The verified transport is retained for later phases. The completed serial probe 
 
 ## 4. Phase 1 - Wi-Fi AP And Local API
 
+**Status:** Complete on 2026-07-21.
+
+Nodes A and Z were flashed with the Phase 1 firmware and exposed independent
+WPA2 access points. The native Go hardware test completed status, registration,
+authenticated volatile send, and empty mailbox pull against both nodes. This
+phase establishes only the local client-to-node boundary; accepted packets are
+not yet durable and are not transmitted over LoRa.
+
+| Acceptance check | Verified result |
+|---|---|
+| Node A local API | `MeshNode-1`; node ID 1; radio ready; hardware test passed |
+| Node Z local API | `MeshNode-4`; node ID 4; radio ready; hardware test passed |
+| Authentication | Unauthenticated pull rejected with HTTP 401 on both nodes |
+| Local packet acceptance | Firmware logged opaque packet metadata for source nodes 1 and 4 |
+| Bounds and error states | Oversize, malformed, sender mismatch, and queue-full paths passed portable host tests |
+| Firmware coverage | All four node profiles compiled; A and Z were physically exercised for Phase 1 |
+
 ### 4.1 Goal
 
 Make each Heltec act as a local access point and expose a minimal local packet API for native Go clients.
@@ -254,7 +271,7 @@ error
 - Go client registers successfully
 - Go client POSTs a packet blob
 - Go client pulls empty mailbox
-- second Go client can repeat same flow on Node B
+- same flow is repeated against a second physical node
 - Heltec rejects oversized packet
 - Heltec returns queue_full when configured test queue is full
 ```

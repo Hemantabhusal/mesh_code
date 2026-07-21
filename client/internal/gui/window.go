@@ -1,10 +1,12 @@
 package gui
 
 import (
+	"context"
 	"fmt"
 	"image/color"
 	"os"
 	"path/filepath"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -18,13 +20,23 @@ import (
 	"github.com/Hemantabhusal/mesh_code/client/internal/chat"
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
 	"github.com/Hemantabhusal/mesh_code/client/internal/history"
+	"github.com/Hemantabhusal/mesh_code/client/internal/nodeapi"
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
 )
+
+const nodeConnectionTimeout = 4 * time.Second
+
+type NodeConnector interface {
+	Status(context.Context) (nodeapi.Status, error)
+	Register(context.Context, [8]byte, string) error
+}
 
 type Window struct {
 	window           fyne.Window
 	identity         *security.Identity
 	service          *chat.Service
+	node             NodeConnector
+	nodeSessionID    string
 	profileDirectory string
 	contacts         []chat.Contact
 	selected         int
@@ -35,6 +47,8 @@ type Window struct {
 	composer         *widget.Entry
 	sendButton       *widget.Button
 	status           *widget.Label
+	connectionDot    *canvas.Circle
+	connectionStatus *widget.Label
 }
 
 func NewWindow(
@@ -42,6 +56,8 @@ func NewWindow(
 	identity *security.Identity,
 	service *chat.Service,
 	profileDirectory string,
+	node NodeConnector,
+	nodeSessionID string,
 ) (*Window, error) {
 	contacts, err := service.Contacts()
 	if err != nil {
@@ -52,6 +68,8 @@ func NewWindow(
 		window:           window,
 		identity:         identity,
 		service:          service,
+		node:             node,
+		nodeSessionID:    nodeSessionID,
 		profileDirectory: profileDirectory,
 		contacts:         contacts,
 		selected:         -1,
@@ -60,6 +78,8 @@ func NewWindow(
 		conversationName: widget.NewLabelWithStyle("No conversation selected", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 		composer:         widget.NewEntry(),
 		status:           widget.NewLabel(""),
+		connectionDot:    canvas.NewCircle(color.NRGBA{R: 170, G: 74, B: 74, A: 255}),
+		connectionStatus: widget.NewLabel("Node offline"),
 	}
 	view.conversationView = container.NewVScroll(view.conversation)
 	view.composer.SetPlaceHolder("Message")
@@ -74,6 +94,7 @@ func NewWindow(
 	if len(view.contacts) > 0 {
 		view.selectContact(0)
 	}
+	view.refreshNodeConnection()
 	return view, nil
 }
 
@@ -91,9 +112,8 @@ func (w *Window) content() fyne.CanvasObject {
 	leftSize.SetMinSize(fyne.NewSize(280, 0))
 	left := container.NewStack(leftSize, container.NewPadded(leftPanel))
 
-	connectionDot := canvas.NewCircle(color.NRGBA{R: 170, G: 74, B: 74, A: 255})
-	connectionDot.Resize(fyne.NewSize(10, 10))
-	connectionStatus := container.NewHBox(connectionDot, widget.NewLabel("Node offline"))
+	w.connectionDot.Resize(fyne.NewSize(10, 10))
+	connectionStatus := container.NewHBox(w.connectionDot, w.connectionStatus)
 	header := container.NewBorder(nil, nil, nil, connectionStatus, w.conversationName)
 
 	w.status.Wrapping = fyne.TextWrapWord
@@ -104,6 +124,52 @@ func (w *Window) content() fyne.CanvasObject {
 	split := container.NewHSplit(left, right)
 	split.Offset = 0.29
 	return split
+}
+
+func (w *Window) refreshNodeConnection() {
+	if w.node == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), nodeConnectionTimeout)
+		defer cancel()
+		status, err := connectNode(ctx, w.node, w.identity, w.nodeSessionID)
+		fyne.Do(func() {
+			if err != nil {
+				w.connectionDot.FillColor = color.NRGBA{R: 170, G: 74, B: 74, A: 255}
+				w.connectionDot.Refresh()
+				w.connectionStatus.SetText("Node offline")
+				w.status.SetText("Node connection: " + err.Error())
+				return
+			}
+			w.connectionDot.FillColor = color.NRGBA{R: 48, G: 143, B: 82, A: 255}
+			w.connectionDot.Refresh()
+			w.connectionStatus.SetText(fmt.Sprintf("Node %d connected", status.NodeID))
+		})
+	}()
+}
+
+func connectNode(
+	ctx context.Context,
+	node NodeConnector,
+	identity *security.Identity,
+	sessionID string,
+) (nodeapi.Status, error) {
+	if node == nil || identity == nil {
+		return nodeapi.Status{}, fmt.Errorf("node connector and identity are required")
+	}
+	// The UI becomes connected only after both node readiness and registration succeed.
+	status, err := node.Status(ctx)
+	if err != nil {
+		return nodeapi.Status{}, err
+	}
+	if !status.RadioReady {
+		return nodeapi.Status{}, fmt.Errorf("node %d radio is unavailable", status.NodeID)
+	}
+	if err := node.Register(ctx, [8]byte(identity.UserHash()), sessionID); err != nil {
+		return nodeapi.Status{}, err
+	}
+	return status, nil
 }
 
 func (w *Window) refreshContactList() {

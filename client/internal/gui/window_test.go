@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -9,8 +11,31 @@ import (
 	"github.com/Hemantabhusal/mesh_code/client/internal/chat"
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
 	"github.com/Hemantabhusal/mesh_code/client/internal/history"
+	"github.com/Hemantabhusal/mesh_code/client/internal/nodeapi"
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
 )
+
+type fakeNodeConnector struct {
+	status        nodeapi.Status
+	statusError   error
+	registerError error
+	registered    bool
+	registeredID  string
+}
+
+func (f *fakeNodeConnector) Status(context.Context) (nodeapi.Status, error) {
+	return f.status, f.statusError
+}
+
+func (f *fakeNodeConnector) Register(
+	_ context.Context,
+	_ [8]byte,
+	sessionID string,
+) error {
+	f.registered = true
+	f.registeredID = sessionID
+	return f.registerError
+}
 
 func TestWindowSendsMessageToSelectedContact(t *testing.T) {
 	directory := t.TempDir()
@@ -41,7 +66,7 @@ func TestWindowSendsMessageToSelectedContact(t *testing.T) {
 	application := test.NewApp()
 	defer application.Quit()
 	fyneWindow := application.NewWindow("Mesh")
-	view, err := NewWindow(fyneWindow, localIdentity, service, directory)
+	view, err := NewWindow(fyneWindow, localIdentity, service, directory, nil, "")
 	if err != nil {
 		t.Fatalf("NewWindow() error = %v", err)
 	}
@@ -80,7 +105,7 @@ func TestWindowRequiresContactBeforeSending(t *testing.T) {
 
 	application := test.NewApp()
 	defer application.Quit()
-	view, err := NewWindow(application.NewWindow("Mesh"), identity, service, directory)
+	view, err := NewWindow(application.NewWindow("Mesh"), identity, service, directory, nil, "")
 	if err != nil {
 		t.Fatalf("NewWindow() error = %v", err)
 	}
@@ -89,5 +114,41 @@ func TestWindowRequiresContactBeforeSending(t *testing.T) {
 
 	if view.status.Text != "Select a contact before sending." {
 		t.Fatalf("status = %q", view.status.Text)
+	}
+}
+
+func TestConnectNodeRequiresReadyStatusAndRegistration(t *testing.T) {
+	identity, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity() error = %v", err)
+	}
+	node := &fakeNodeConnector{status: nodeapi.Status{
+		APIVersion:      1,
+		FirmwareVersion: "0.4.0-dev",
+		NodeID:          2,
+		RadioReady:      true,
+	}}
+
+	status, err := connectNode(context.Background(), node, identity, "desktop-session")
+	if err != nil {
+		t.Fatalf("connectNode() error = %v", err)
+	}
+	if status.NodeID != 2 || !node.registered || node.registeredID != "desktop-session" {
+		t.Fatalf("status = %#v, node = %#v", status, node)
+	}
+
+	node.status.RadioReady = false
+	node.registered = false
+	if _, err := connectNode(context.Background(), node, identity, "desktop-session"); err == nil {
+		t.Fatal("connectNode() accepted a node with an unavailable radio")
+	}
+	if node.registered {
+		t.Fatal("connectNode() registered after radio readiness failed")
+	}
+
+	node.status.RadioReady = true
+	node.registerError = errors.New("registration rejected")
+	if _, err := connectNode(context.Background(), node, identity, "desktop-session"); err == nil {
+		t.Fatal("connectNode() ignored registration failure")
 	}
 }

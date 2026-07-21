@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"fyne.io/fyne/v2/app"
 
@@ -11,8 +14,14 @@ import (
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
 	"github.com/Hemantabhusal/mesh_code/client/internal/gui"
 	"github.com/Hemantabhusal/mesh_code/client/internal/history"
+	"github.com/Hemantabhusal/mesh_code/client/internal/nodeapi"
 	"github.com/Hemantabhusal/mesh_code/client/internal/profile"
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
+)
+
+const (
+	nodeURLEnvironment = "MESH_NODE_URL"
+	defaultNodeURL     = "http://192.168.4.1"
 )
 
 type localClient struct {
@@ -35,10 +44,41 @@ func main() {
 
 	application := app.NewWithID("np.edu.ioe.mesh-client")
 	window := application.NewWindow("Mesh")
-	if _, err := gui.NewWindow(window, client.identity, client.service, profileDirectory); err != nil {
+	nodeClient, err := nodeapi.New(configuredNodeURL(), nil)
+	if err != nil {
+		exitWithError("configure local node", err)
+	}
+	clientSessionID, err := newClientSessionID()
+	if err != nil {
+		exitWithError("create client session", err)
+	}
+	if _, err := gui.NewWindow(
+		window,
+		client.identity,
+		client.service,
+		profileDirectory,
+		nodeClient,
+		clientSessionID,
+	); err != nil {
 		exitWithError("create desktop window", err)
 	}
 	window.ShowAndRun()
+}
+
+func configuredNodeURL() string {
+	configured := strings.TrimSpace(os.Getenv(nodeURLEnvironment))
+	if configured == "" {
+		return defaultNodeURL
+	}
+	return configured
+}
+
+func newClientSessionID() (string, error) {
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		return "", fmt.Errorf("generate random session ID: %w", err)
+	}
+	return hex.EncodeToString(random), nil
 }
 
 func openClient(profileDirectory string) (*localClient, error) {

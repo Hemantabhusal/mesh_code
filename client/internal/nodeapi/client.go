@@ -1,0 +1,242 @@
+package nodeapi
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Hemantabhusal/mesh_code/client/internal/protocol"
+)
+
+const (
+	defaultRequestTimeout = 3 * time.Second
+	maximumResponseBytes  = 4096
+	maximumSessionIDBytes = 64
+)
+
+var ErrNotRegistered = errors.New("client is not registered with the node")
+
+type Status struct {
+	APIVersion         int    `json:"api_version"`
+	FirmwareVersion    string `json:"firmware_version"`
+	NodeID             uint16 `json:"node_id"`
+	RadioReady         bool   `json:"radio_ready"`
+	RegisteredClients  int    `json:"registered_clients"`
+	VolatileQueueDepth int    `json:"volatile_queue_depth"`
+}
+
+type Error struct {
+	StatusCode int
+	Status     string
+}
+
+func (e *Error) Error() string {
+	if e.Status == "" {
+		return fmt.Sprintf("node returned HTTP %d", e.StatusCode)
+	}
+	return fmt.Sprintf("node returned HTTP %d: %s", e.StatusCode, e.Status)
+}
+
+type Client struct {
+	baseURL    string
+	httpClient *http.Client
+
+	mutex        sync.RWMutex
+	sessionToken string
+}
+
+func New(baseURL string, httpClient *http.Client) (*Client, error) {
+	parsed, err := url.ParseRequestURI(strings.TrimSpace(baseURL))
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil, fmt.Errorf("invalid node URL %q", baseURL)
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaultRequestTimeout}
+	}
+	return &Client{
+		baseURL:    strings.TrimRight(parsed.String(), "/"),
+		httpClient: httpClient,
+	}, nil
+}
+
+func (c *Client) Status(ctx context.Context) (Status, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/status", nil)
+	if err != nil {
+		return Status{}, fmt.Errorf("create node status request: %w", err)
+	}
+	response, body, err := c.do(request)
+	if err != nil {
+		return Status{}, err
+	}
+	if response.StatusCode != http.StatusOK {
+		return Status{}, responseError(response.StatusCode, body)
+	}
+
+	var status Status
+	if err := json.Unmarshal(body, &status); err != nil {
+		return Status{}, fmt.Errorf("decode node status: %w", err)
+	}
+	if status.APIVersion != 1 || status.NodeID == 0 || status.FirmwareVersion == "" {
+		return Status{}, fmt.Errorf("node returned incomplete status")
+	}
+	return status, nil
+}
+
+func (c *Client) Register(
+	ctx context.Context,
+	userHash [8]byte,
+	sessionID string,
+) error {
+	if sessionID == "" || len(sessionID) > maximumSessionIDBytes {
+		return fmt.Errorf("client session ID must contain 1..%d bytes", maximumSessionIDBytes)
+	}
+	form := url.Values{
+		"user_hash":         {hex.EncodeToString(userHash[:])},
+		"client_session_id": {sessionID},
+	}
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		c.baseURL+"/v1/register",
+		strings.NewReader(form.Encode()),
+	)
+	if err != nil {
+		return fmt.Errorf("create node registration request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	response, body, err := c.do(request)
+	if err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusCreated {
+		return responseError(response.StatusCode, body)
+	}
+	var registered struct {
+		SessionToken string `json:"session_token"`
+	}
+	if err := json.Unmarshal(body, &registered); err != nil {
+		return fmt.Errorf("decode node registration: %w", err)
+	}
+	decodedToken, err := hex.DecodeString(registered.SessionToken)
+	if err != nil || len(decodedToken) != 16 {
+		return fmt.Errorf("node returned an invalid session token")
+	}
+
+	c.mutex.Lock()
+	c.sessionToken = registered.SessionToken
+	c.mutex.Unlock()
+	return nil
+}
+
+// Send reports node acceptance only; it does not imply radio or recipient delivery.
+func (c *Client) Send(ctx context.Context, packet []byte) error {
+	if len(packet) < protocol.HeaderSize {
+		return fmt.Errorf("packet is shorter than the %d-byte header", protocol.HeaderSize)
+	}
+	if len(packet) > protocol.MaxPacketSize {
+		return fmt.Errorf("packet exceeds %d bytes", protocol.MaxPacketSize)
+	}
+	form := url.Values{"packet": {hex.EncodeToString(packet)}}
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		c.baseURL+"/v1/send",
+		strings.NewReader(form.Encode()),
+	)
+	if err != nil {
+		return fmt.Errorf("create node send request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if err := c.authorize(request); err != nil {
+		return err
+	}
+
+	response, body, err := c.do(request)
+	if err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusAccepted {
+		return responseError(response.StatusCode, body)
+	}
+	return nil
+}
+
+func (c *Client) Pull(ctx context.Context) ([][]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/pull", nil)
+	if err != nil {
+		return nil, fmt.Errorf("create node pull request: %w", err)
+	}
+	if err := c.authorize(request); err != nil {
+		return nil, err
+	}
+	response, body, err := c.do(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode == http.StatusNoContent {
+		return nil, nil
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, responseError(response.StatusCode, body)
+	}
+
+	var pulled struct {
+		Packets []string `json:"packets"`
+	}
+	if err := json.Unmarshal(body, &pulled); err != nil {
+		return nil, fmt.Errorf("decode pulled packets: %w", err)
+	}
+	packets := make([][]byte, 0, len(pulled.Packets))
+	for _, encoded := range pulled.Packets {
+		packet, err := hex.DecodeString(encoded)
+		if err != nil || len(packet) < protocol.HeaderSize || len(packet) > protocol.MaxPacketSize {
+			return nil, fmt.Errorf("node returned an invalid packet")
+		}
+		packets = append(packets, packet)
+	}
+	return packets, nil
+}
+
+func (c *Client) authorize(request *http.Request) error {
+	c.mutex.RLock()
+	token := c.sessionToken
+	c.mutex.RUnlock()
+	if token == "" {
+		return ErrNotRegistered
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	return nil
+}
+
+func (c *Client) do(request *http.Request) (*http.Response, []byte, error) {
+	response, err := c.httpClient.Do(request)
+	if err != nil {
+		return nil, nil, fmt.Errorf("contact node: %w", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, maximumResponseBytes+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read node response: %w", err)
+	}
+	if len(body) > maximumResponseBytes {
+		return nil, nil, fmt.Errorf("node response exceeds %d bytes", maximumResponseBytes)
+	}
+	return response, body, nil
+}
+
+func responseError(statusCode int, body []byte) error {
+	var response struct {
+		Status string `json:"status"`
+	}
+	_ = json.Unmarshal(body, &response)
+	return &Error{StatusCode: statusCode, Status: response.Status}
+}

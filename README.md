@@ -23,8 +23,11 @@ protocol/    Language-independent packet specification
 - Durable client-side waiting state before an encrypted packet is accepted by a node.
 - A PlatformIO firmware target that compiles for the Heltec WiFi LoRa 32 V3.
 - A verified SX1262 transport with continuous reception, CAD, bounded random backoff, and RSSI/SNR reporting.
+- A host-verified Phase 1 local API implementation with a Heltec Wi-Fi access point,
+  bounded volatile client sessions, and versioned status/register/send/pull endpoints.
+- A Go node API client with explicit timeouts and truthful GUI node-connection status.
 
-Messages created in the GUI currently remain in the truthful `waiting_for_node` state. The route-scoring core is host-tested, but LoRa observations, route discovery, the local HTTP API, persistent node queue, relay forwarding, mailbox delivery, and route repair still require Heltec integration and field validation.
+Messages created in the GUI currently remain in the truthful `waiting_for_node` state. The Phase 1 local API has passed host verification and physical acceptance on Nodes A and Z. Packet encryption is not yet connected to the GUI send path, and persistent node queues, relay forwarding, mailbox delivery, and route repair remain later-phase work.
 
 ## Requirements
 
@@ -105,4 +108,32 @@ Open the serial console when diagnostics are needed:
 
 ```bash
 make firmware-monitor PORT=<serial-port>
+```
+
+## Phase 1 Local API
+
+The development firmware creates a WPA2 access point named `MeshNode-<node-id>`.
+The current development password is `mesh-phase1`, and the node API uses the
+default ESP32 AP address `http://192.168.4.1`.
+
+The native client reads an optional `MESH_NODE_URL` environment variable and
+uses the default address when it is unset. Phase 1 exposes:
+
+```text
+GET  /v1/status
+POST /v1/register
+POST /v1/send
+GET  /v1/pull
+```
+
+`POST /v1/send` reports `accepted_volatile`; it does not mean durable custody,
+radio delivery, or end-user delivery. Normal GUI chat messages therefore remain
+`waiting_for_node` until encrypted packet construction is integrated in Phase 2.
+
+After flashing a node and connecting the laptop to its access point, run the
+opt-in physical API check with:
+
+```bash
+cd client
+MESH_NODE_INTEGRATION_URL=http://192.168.4.1 go test -count=1 -run TestHardwareLocalAPI -v ./internal/nodeapi
 ```
