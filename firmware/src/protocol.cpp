@@ -8,7 +8,7 @@ namespace {
 bool valid_type(PacketType type) {
     const auto value = static_cast<std::uint8_t>(type);
     return value >= static_cast<std::uint8_t>(PacketType::Data) &&
-           value <= static_cast<std::uint8_t>(PacketType::NegativeAcknowledgement);
+           value <= static_cast<std::uint8_t>(PacketType::CustodyAcknowledgement);
 }
 
 void put_u16(std::uint8_t* output, std::uint16_t value) {
@@ -23,7 +23,7 @@ std::uint16_t read_u16(const std::uint8_t* input) {
 }
 
 bool valid_header(const Header& header) {
-    return header.version == kVersion1 && valid_type(header.type) && header.ttl > 0;
+    return header.version == kVersion2 && valid_type(header.type) && header.ttl > 0;
 }
 
 }  // namespace
@@ -37,6 +37,7 @@ bool operator==(const Header& lhs, const Header& rhs) {
            lhs.destination_node == rhs.destination_node &&
            lhs.next_hop_node == rhs.next_hop_node &&
            lhs.message_id == rhs.message_id &&
+           lhs.sender_hash == rhs.sender_hash &&
            lhs.recipient_hash == rhs.recipient_hash;
 }
 
@@ -58,8 +59,9 @@ bool encode_header(
     put_u16(output + 6, header.destination_node);
     put_u16(output + 8, header.next_hop_node);
     std::copy(header.message_id.begin(), header.message_id.end(), output + 10);
-    std::copy(header.recipient_hash.begin(), header.recipient_hash.end(), output + 26);
-    put_u16(output + 34, payload_length);
+    std::copy(header.sender_hash.begin(), header.sender_hash.end(), output + 26);
+    std::copy(header.recipient_hash.begin(), header.recipient_hash.end(), output + 34);
+    put_u16(output + 42, payload_length);
     return true;
 }
 
@@ -81,9 +83,10 @@ bool decode_header(
     decoded.destination_node = read_u16(encoded + 6);
     decoded.next_hop_node = read_u16(encoded + 8);
     std::copy(encoded + 10, encoded + 26, decoded.message_id.begin());
-    std::copy(encoded + 26, encoded + 34, decoded.recipient_hash.begin());
+    std::copy(encoded + 26, encoded + 34, decoded.sender_hash.begin());
+    std::copy(encoded + 34, encoded + 42, decoded.recipient_hash.begin());
 
-    const auto decoded_payload_length = read_u16(encoded + 34);
+    const auto decoded_payload_length = read_u16(encoded + 42);
     if (!valid_header(decoded) || decoded_payload_length > kMaxPayloadSize) {
         return false;
     }

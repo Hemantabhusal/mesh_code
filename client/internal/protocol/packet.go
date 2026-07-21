@@ -7,10 +7,12 @@ import (
 )
 
 const (
-	Version1       uint8 = 1
-	HeaderSize           = 36
-	MaxPacketSize        = 200
-	MaxPayloadSize       = MaxPacketSize - HeaderSize
+	Version2              uint8 = 2
+	HeaderSize                  = 44
+	AssociatedDataSize          = 40
+	EncryptionContextSize       = 18
+	MaxPacketSize               = 220
+	MaxPayloadSize              = MaxPacketSize - HeaderSize
 )
 
 var (
@@ -28,10 +30,11 @@ const (
 	PacketTypeHopAck       PacketType = 0x05
 	PacketTypeDeliveryAck  PacketType = 0x06
 	PacketTypeNack         PacketType = 0x07
+	PacketTypeCustodyAck   PacketType = 0x08
 )
 
 func (t PacketType) valid() bool {
-	return t >= PacketTypeData && t <= PacketTypeNack
+	return t >= PacketTypeData && t <= PacketTypeCustodyAck
 }
 
 type Flags uint8
@@ -43,7 +46,9 @@ const (
 )
 
 type MessageID [16]byte
-type RecipientHash [8]byte
+type UserHash [8]byte
+type SenderHash = UserHash
+type RecipientHash = UserHash
 
 type Header struct {
 	Version         uint8
@@ -54,6 +59,7 @@ type Header struct {
 	DestinationNode uint16
 	NextHopNode     uint16
 	MessageID       MessageID
+	SenderHash      SenderHash
 	RecipientHash   RecipientHash
 }
 
@@ -102,13 +108,35 @@ func (h Header) AssociatedData(payloadLength int) ([]byte, error) {
 		return nil, fmt.Errorf("%w: payload length %d", ErrPacketTooLarge, payloadLength)
 	}
 
-	encoded := make([]byte, HeaderSize)
-	marshalHeader(encoded, h, uint16(payloadLength))
+	encoded := make([]byte, AssociatedDataSize)
+	encoded[0] = h.Version
+	encoded[1] = byte(h.Type)
+	binary.BigEndian.PutUint16(encoded[2:4], h.SourceNode)
+	binary.BigEndian.PutUint16(encoded[4:6], h.DestinationNode)
+	copy(encoded[6:22], h.MessageID[:])
+	copy(encoded[22:30], h.SenderHash[:])
+	copy(encoded[30:38], h.RecipientHash[:])
+	binary.BigEndian.PutUint16(encoded[38:40], uint16(payloadLength))
+	return encoded, nil
+}
+
+// EncryptionContext binds the HPKE setup to the packet purpose and endpoint
+// identities without including fields that a relay is allowed to update.
+func (h Header) EncryptionContext() ([]byte, error) {
+	if err := h.validate(); err != nil {
+		return nil, err
+	}
+
+	encoded := make([]byte, EncryptionContextSize)
+	encoded[0] = h.Version
+	encoded[1] = byte(h.Type)
+	copy(encoded[2:10], h.SenderHash[:])
+	copy(encoded[10:18], h.RecipientHash[:])
 	return encoded, nil
 }
 
 func (h Header) validate() error {
-	if h.Version != Version1 {
+	if h.Version != Version2 {
 		return fmt.Errorf("%w: unsupported version %d", ErrInvalidPacket, h.Version)
 	}
 	if !h.Type.valid() {
@@ -129,8 +157,9 @@ func marshalHeader(dst []byte, h Header, payloadLength uint16) {
 	binary.BigEndian.PutUint16(dst[6:8], h.DestinationNode)
 	binary.BigEndian.PutUint16(dst[8:10], h.NextHopNode)
 	copy(dst[10:26], h.MessageID[:])
-	copy(dst[26:34], h.RecipientHash[:])
-	binary.BigEndian.PutUint16(dst[34:36], payloadLength)
+	copy(dst[26:34], h.SenderHash[:])
+	copy(dst[34:42], h.RecipientHash[:])
+	binary.BigEndian.PutUint16(dst[42:44], payloadLength)
 }
 
 func unmarshalHeader(src []byte) (Header, uint16) {
@@ -143,6 +172,7 @@ func unmarshalHeader(src []byte) (Header, uint16) {
 	h.DestinationNode = binary.BigEndian.Uint16(src[6:8])
 	h.NextHopNode = binary.BigEndian.Uint16(src[8:10])
 	copy(h.MessageID[:], src[10:26])
-	copy(h.RecipientHash[:], src[26:34])
-	return h, binary.BigEndian.Uint16(src[34:36])
+	copy(h.SenderHash[:], src[26:34])
+	copy(h.RecipientHash[:], src[34:42])
+	return h, binary.BigEndian.Uint16(src[42:44])
 }

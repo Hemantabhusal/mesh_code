@@ -6,9 +6,9 @@
 
 namespace mesh::protocol {
 
-inline constexpr std::uint8_t kVersion1 = 1;
-inline constexpr std::size_t kHeaderSize = 36;
-inline constexpr std::size_t kMaxPacketSize = 200;
+inline constexpr std::uint8_t kVersion2 = 2;
+inline constexpr std::size_t kHeaderSize = 44;
+inline constexpr std::size_t kMaxPacketSize = 220;
 inline constexpr std::uint16_t kMaxPayloadSize = kMaxPacketSize - kHeaderSize;
 
 enum class PacketType : std::uint8_t {
@@ -19,6 +19,7 @@ enum class PacketType : std::uint8_t {
     HopAcknowledgement = 0x05,
     DeliveryAcknowledgement = 0x06,
     NegativeAcknowledgement = 0x07,
+    CustodyAcknowledgement = 0x08,
 };
 
 inline constexpr std::uint8_t kFlagAckRequested = 1U << 0U;
@@ -34,6 +35,7 @@ struct Header {
     std::uint16_t destination_node{};
     std::uint16_t next_hop_node{};
     std::array<std::uint8_t, 16> message_id{};
+    std::array<std::uint8_t, 8> sender_hash{};
     std::array<std::uint8_t, 8> recipient_hash{};
 };
 

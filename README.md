@@ -12,23 +12,25 @@ protocol/    Language-independent packet specification
 
 ## Implemented Foundation
 
-- A versioned 36-byte outer packet header with a practical 200-byte packet limit.
+- A Version 2 outer packet header shared by Go and C++, with a 44-byte header and a practical 220-byte packet limit.
 - Matching Go and C++ packet codecs using network byte order.
 - Persistent X25519 client identity stored with restricted file permissions.
 - QR image generation and image-based contact import using X25519 public identities.
 - A minimal desktop GUI with conversation selection, QR contact actions, message composition, and delivery-state display.
 - SQLite-backed contact names and chat history stored in the local client profile.
-- HKDF-SHA-256 key derivation and AES-256-GCM authenticated encryption.
+- Authenticated HPKE using X25519, HKDF-SHA-256, and ChaCha20-Poly1305 with 48 bytes of cryptographic overhead.
+- A portable bounded ETX selector that compares direct and one-relay candidates without fixed relay ordering.
 - Durable client-side waiting state before an encrypted packet is accepted by a node.
 - A PlatformIO firmware target that compiles for the Heltec WiFi LoRa 32 V3.
+- A Phase 0 SX1262 diagnostic that exchanges numbered protocol packets, returns acknowledgements, applies CAD with bounded random backoff, and reports PDR, RSSI, SNR, and round-trip time.
 
-Messages created in the GUI currently remain in the truthful `waiting_for_node` state. LoRa transmission, the local HTTP API, persistent node queue, relay forwarding, mailbox delivery, and route repair require validation on the Heltec hardware and are not implemented yet.
+Messages created in the GUI currently remain in the truthful `waiting_for_node` state. The route-scoring core is host-tested, but LoRa observations, route discovery, the local HTTP API, persistent node queue, relay forwarding, mailbox delivery, and route repair still require Heltec integration and field validation.
 
 ## Requirements
 
 - Go 1.26 or later
 - PlatformIO Core 6.1 or later
-- A C++17 host compiler for the portable firmware protocol test
+- A C++17 host compiler for the portable firmware protocol and routing tests
 - Linux desktop graphics libraries required by Fyne
 
 ## Commands
@@ -74,3 +76,58 @@ Run the full available verification suite:
 ```bash
 make verify
 ```
+
+## Phase 0 Hardware Validation
+
+The Phase 0 firmware uses one shared implementation with four PlatformIO environments: `node_a`, `node_b`, `node_c`, and `node_z`. Each node listens and responds by default. Any node can start a directional test from its serial console.
+
+The initial radio profile is:
+
+```text
+Frequency:        866.0 MHz
+Bandwidth:        125.0 kHz
+Spreading factor: SF7
+Coding rate:      4/5
+Transmit power:   10 dBm
+Preamble:         8 symbols
+Sync word:        private LoRa sync word
+```
+
+Attach the correct antenna before powering or flashing a board. Label the physical boards before assigning firmware IDs. Flash one board at a time:
+
+```bash
+make firmware-upload NODE=node_a PORT=/dev/ttyUSB0
+make firmware-upload NODE=node_b PORT=/dev/ttyUSB0
+make firmware-upload NODE=node_c PORT=/dev/ttyUSB0
+make firmware-upload NODE=node_z PORT=/dev/ttyUSB0
+```
+
+The OLED is intentionally not used during this radio validation, so a blank display after flashing is expected. Open the serial console for the board connected to the laptop:
+
+```bash
+make firmware-monitor PORT=/dev/ttyUSB0
+```
+
+Available commands are:
+
+```text
+help
+status
+probe <destination_node> <packet_count>
+```
+
+For a short A-to-B check, power Node B and enter this on Node A:
+
+```text
+probe 2 10
+```
+
+For the Phase 0 measurement, use:
+
+```text
+probe 2 100
+```
+
+The initiating node reports each acknowledgement and prints a final summary containing transmitted packets, acknowledged packets, timeouts, CAD-busy observations, PDR, and round-trip time. Test the reverse direction by opening Node B's console and entering `probe 1 100` while Node A is powered.
+
+Successful compilation is not evidence of radio delivery. Record the measured result in `actual_progress.md` only after the physical test completes.
