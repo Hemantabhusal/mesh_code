@@ -1,6 +1,6 @@
 # Actual Development Progress
 
-> **Last updated:** 2026-07-21  
+> **Last updated:** 2026-07-22
 > **Purpose:** Record only implemented or physically verified work.
 > **Roadmap:** `phase_flow.md` defines the adjustable development order.
 
@@ -17,7 +17,7 @@
 |---:|---|---|
 | 0. Hardware and raw LoRa | Complete | Four boards tested; 100-packet bidirectional PDR and CAD/backoff verified. |
 | 1. Wi-Fi AP and local API | Complete | Go client completed status, registration, authenticated send and empty pull against physical Nodes A and Z. |
-| 2. Identity, E2EE and direct messaging | Software foundation | Client identity, contact exchange, HPKE and packet codecs pass host tests. |
+| 2. Identity, E2EE and direct messaging | Software implemented; hardware gate pending | Direct encrypted send/pull, volatile firmware inbox, LoRa forwarding, and manual GUI sync pass host/build tests. |
 | 3. Mailbox, ACK and offline queue | Partially designed | Client history states exist; persistent node queue and mailbox are not implemented. |
 | 4. Multiple users per node | Not started | Multi-client node behavior is not implemented. |
 | 5. One-hop relay | Algorithm foundation | ETX candidate selection passes host tests; hardware forwarding is not implemented. |
@@ -51,7 +51,11 @@
 - Host-tested bounded ETX selection for direct and one-relay candidates.
 - Truthful client-side waiting state before a node accepts an outbound packet.
 
-This software is a tested foundation, not an end-to-end implementation. The local node API is physically verified; persistent node queues, mailbox delivery, relay forwarding and route repair remain later-phase work.
+The local node API is physically verified. Phase 2 direct messaging is now
+implemented through the software boundaries, but it remains unverified as a
+complete physical client-to-LoRa-to-client path. Persistent node queues,
+authenticated acknowledgements, relay forwarding and route repair remain
+later-phase work.
 
 ## Phase 1 Summary
 
@@ -74,7 +78,41 @@ This software is a tested foundation, not an end-to-end implementation. The loca
 
 ## Next Milestone
 
-Manually review the Phase 1 design and code before beginning Phase 2 integration.
+Flash the Phase 2 firmware on Nodes A and Z, create separate client profiles,
+and run the physical acceptance gate: 20 A-to-Z decryptions in bounded batches,
+one Z-to-A message, oversize rejection, metadata-only serial logs, and a reset
+test proving that the temporary RAM inbox is not persistent.
+
+## Phase 2 Software Implementation
+
+**Objective:** Exchange short authenticated encrypted messages directly between
+two client identities through Node A and Node Z without claiming persistence or
+delivery acknowledgements.
+
+**Implemented boundary:** The client persists plaintext history, builds a
+versioned text envelope, authenticates and encrypts it with HPKE, and submits a
+Version 2 direct DATA packet. Firmware validates direct-packet invariants,
+performs CAD/backoff, transmits opaque bytes over LoRa, and places valid received
+packets in an eight-packet RAM inbox separated by recipient hash. An
+authenticated pull removes at most four packets per response; the client
+decrypts, rejects invalid packets, suppresses replays persistently, and refreshes
+the selected GUI conversation only when **Check messages** is pressed.
+
+**Host/build evidence:**
+
+| Check | Result |
+|---|---|
+| Inner packet budget | 100-byte UTF-8 body produces a 204-byte packet within the 220-byte limit |
+| Security path | Authenticated HPKE round trip, tamper/wrong-recipient rejection, and no plaintext packet bytes pass tests |
+| History | Outgoing compare-and-set state changes and sender/message replay rejection pass tests |
+| Firmware state | Direct invariants, bounded outbound/inbound queues, recipient separation, and authenticated removal pass native tests |
+| GUI | Asynchronous send, truthful failure state, explicit sync, and peer-node configuration pass repeated tests |
+| Firmware builds | Node A and Node Z Phase 2 profiles compile successfully |
+
+**Known boundary:** Both node queues are volatile. `accepted_volatile` and
+`queued_on_node` are not delivery claims. Radio failures, node reset, or inbox
+overflow can lose a packet. Persistent LittleFS custody, retries, and
+authenticated delivery acknowledgement are Phase 3 work.
 
 ## Entry Template
 

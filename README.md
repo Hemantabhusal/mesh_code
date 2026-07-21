@@ -26,8 +26,16 @@ protocol/    Language-independent packet specification
 - A host-verified Phase 1 local API implementation with a Heltec Wi-Fi access point,
   bounded volatile client sessions, and versioned status/register/send/pull endpoints.
 - A Go node API client with explicit timeouts and truthful GUI node-connection status.
+- Direct Version 2 DATA packet construction with a versioned 100-byte text
+  envelope and authenticated HPKE protection in the client.
+- Direct LoRa forwarding with CAD/backoff and metadata-only serial logs.
+- An authenticated, recipient-separated RAM inbox with manual GUI message pull.
 
-Messages created in the GUI currently remain in the truthful `waiting_for_node` state. The Phase 1 local API has passed host verification and physical acceptance on Nodes A and Z. Packet encryption is not yet connected to the GUI send path, and persistent node queues, relay forwarding, mailbox delivery, and route repair remain later-phase work.
+Phase 2 is implemented in software but has not yet passed its physical
+acceptance run. A successfully submitted GUI message becomes
+`queued_on_node`, which means only that the node accepted it into volatile RAM;
+it does not mean radio or recipient delivery. Persistent node queues,
+acknowledgements, relay forwarding, and route repair remain later-phase work.
 
 ## Requirements
 
@@ -44,6 +52,25 @@ Run the desktop client:
 make gui
 ```
 
+For the two-node Phase 2 test, use separate client profiles and configure the
+other node as the direct peer. From the repository root, launch the Node A user
+while connected to `MeshNode-1` with:
+
+```bash
+XDG_CONFIG_HOME="$HOME/.config/mesh-client-a" MESH_DIRECT_PEER_NODE_ID=4 make gui
+```
+
+After manually switching the laptop to `MeshNode-4`, launch the Node Z user
+with:
+
+```bash
+XDG_CONFIG_HOME="$HOME/.config/mesh-client-z" MESH_DIRECT_PEER_NODE_ID=1 make gui
+```
+
+Exchange the two public contact QR images once. Use **Check messages** on the
+profile connected and registered with the destination node. The application
+does not switch Wi-Fi networks or poll messages in the background.
+
 Use **My QR** in the desktop client to display or save your public contact identity. Use **Add Contact** to import another user's QR from a PNG or JPEG image. A QR image contains only the X25519 public key and its derived user hash; the private key never leaves the local client profile.
 
 ## Local Data
@@ -56,7 +83,7 @@ The client stores its SQLite database as `mesh-client/mesh.db` inside the operat
 
 The database contains friendly contact names and local chat history. Public contact cards are stored beside it in `contacts.json`, while the private identity remains in the same protected client profile. These files should not be shared or committed.
 
-Each client profile represents one user identity. Contact names are private local aliases keyed by the contact's user hash; they are not transmitted over LoRa or stored by a node. The planned node API may serve several client identities and maintain ciphertext mailboxes by destination hash, but that multi-client behavior is not implemented in the current firmware.
+Each client profile represents one user identity. Contact names are private local aliases keyed by the contact's user hash; they are not transmitted over LoRa or stored by a node. Phase 2 testing uses one client identity per node. Multiple users sharing one node are not claimed until Phase 4.
 
 ## Desktop Platforms
 
@@ -102,7 +129,7 @@ Attach the correct antenna before powering or flashing a board. The PlatformIO e
 make firmware-upload NODE=node_a PORT=<serial-port>
 ```
 
-The firmware does not depend on a USB device name at runtime. Serial paths are used only for flashing and diagnostics and may change whenever boards are reconnected. The current production bootstrap initializes the radio, listens continuously, validates received packet headers and reports packet metadata over serial.
+The firmware does not depend on a USB device name at runtime. Serial paths are used only for flashing and diagnostics and may change whenever boards are reconnected. The current firmware initializes the radio, listens continuously, validates direct DATA packets, forwards opaque bytes, and reports metadata without printing ciphertext or plaintext.
 
 Open the serial console when diagnostics are needed:
 
@@ -110,7 +137,7 @@ Open the serial console when diagnostics are needed:
 make firmware-monitor PORT=<serial-port>
 ```
 
-## Phase 1 Local API
+## Local API And Phase 2 Volatile Boundary
 
 The development firmware creates a WPA2 access point named `MeshNode-<node-id>`.
 The current development password is `mesh-phase1`, and the node API uses the
@@ -127,8 +154,11 @@ GET  /v1/pull
 ```
 
 `POST /v1/send` reports `accepted_volatile`; it does not mean durable custody,
-radio delivery, or end-user delivery. Normal GUI chat messages therefore remain
-`waiting_for_node` until encrypted packet construction is integrated in Phase 2.
+radio delivery, or end-user delivery. The GUI represents this as
+`queued_on_node`. The outbound queue and destination inbox are RAM-only and are
+lost on reset. `GET /v1/pull` destructively returns up to four ciphertext
+packets belonging to the authenticated user. LittleFS persistence, retry,
+acknowledgements, and durable offline custody belong to Phase 3.
 
 After flashing a node and connecting the laptop to its access point, run the
 opt-in physical API check with:

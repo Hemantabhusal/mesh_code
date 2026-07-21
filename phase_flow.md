@@ -284,6 +284,13 @@ Phase 1 is complete when a native Go client can reliably communicate with a Helt
 
 ## 5. Phase 2 - Identity, E2EE, And Direct Messaging
 
+**Status:** Software implementation complete on 2026-07-22; physical acceptance pending.
+
+The current Phase 2 implementation deliberately uses bounded RAM queues. It
+proves direct encrypted transport before Phase 3 adds LittleFS custody,
+automatic retries, and acknowledgements. `accepted_volatile` means RAM
+acceptance only and must not be interpreted as delivery.
+
 ### 5.1 Goal
 
 Make two native Go clients exchange encrypted short messages through two Heltec nodes over LoRa.
@@ -293,7 +300,7 @@ Make two native Go clients exchange encrypted short messages through two Heltec 
 ```text
 - Phase 1 complete
 - local API stable enough for repeated tests
-- raw LoRa packet forwarding available in firmware
+- raw LoRa transport verified on physical hardware
 ```
 
 ### 5.3 Go Client Identity Tasks
@@ -303,8 +310,8 @@ Make two native Go clients exchange encrypted short messages through two Heltec 
 - derive user_hash
 - store local profile
 - store known contacts
-- warn if known contact key changes
 - show the current user and node in the desktop GUI
+- use separate client profiles for the Node A and Node Z users
 ```
 
 ### 5.4 Crypto Tasks
@@ -324,12 +331,15 @@ Prototype direction:
 ### 5.5 Direct Message Flow
 
 ```text
-1. Go Client A encrypts message for Go Client B.
-2. Client A submits the encrypted packet to Heltec A.
-3. Heltec A stores the packet before confirming acceptance.
-4. Heltec A sends the DATA packet to Heltec B over LoRa.
-5. Heltec B delivers it to Client B or stores it if Client B is offline.
-6. Client B pulls, decrypts, and displays the message.
+1. Go Client A stores the plaintext and `waiting_for_node` state locally.
+2. Client A builds a versioned envelope and authenticated HPKE ciphertext.
+3. Client A submits a direct DATA packet to Heltec A.
+4. Heltec A validates and accepts the packet into a bounded RAM queue, then the
+   client records `queued_on_node` without claiming delivery.
+5. Heltec A uses CAD/backoff and transmits the opaque packet to Heltec Z.
+6. Heltec Z validates it and holds it in a recipient-separated RAM inbox.
+7. Client Z explicitly uses **Check messages**, then pulls, decrypts, replay
+   checks, persists, and displays the message.
 ```
 
 ### 5.6 Packet Budget Tasks
@@ -348,18 +358,25 @@ Before sending encrypted DATA packets:
 Initial target:
 
 ```text
-initial application packet limit: 220 bytes
-usable plaintext content: approximately 100 bytes depending on crypto mode
+application packet limit: 220 bytes
+outer header: 44 bytes
+authenticated HPKE overhead: 48 bytes
+inner text header: 12 bytes
+maximum UTF-8 message body: 100 bytes
+maximum current DATA packet: 204 bytes
 ```
 
 ### 5.7 Tests
 
 ```text
-- send 20 direct encrypted messages A1 -> B1
+- send 20 direct encrypted messages from the Node A profile to the Node Z profile
+- pull in batches small enough to stay below the eight-packet RAM inbox bound
+- send one reverse Node Z to Node A message
 - verify Heltec logs do not show plaintext
 - verify wrong recipient cannot decrypt
-- verify oversized message is rejected before LoRa TX
-- record packet size and latency
+- verify a 101-byte message is rejected before LoRa TX
+- reset the destination node and demonstrate that queued Phase 2 inbox data is lost
+- record packet size, radio timing, RSSI, and SNR
 ```
 
 ### 5.8 Phase 2 Exit Condition
