@@ -58,7 +58,8 @@ String encode_hex(const std::uint8_t* input, std::size_t input_size) {
 
 }  // namespace
 
-LocalApiService::LocalApiService() : server_(config::kLocalApiPort) {}
+LocalApiService::LocalApiService()
+    : server_(config::kLocalApiPort), state_(config::kNodeId) {}
 
 bool LocalApiService::begin(bool radio_ready) {
     radio_ready_ = radio_ready;

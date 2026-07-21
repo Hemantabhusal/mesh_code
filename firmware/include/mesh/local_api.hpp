@@ -31,7 +31,7 @@ class LocalApiService {
     void send_error(int status_code, const char* status);
 
     WebServer server_;
-    LocalApiState state_{};
+    LocalApiState state_;
     bool radio_ready_{};
 };
 
