@@ -19,6 +19,8 @@ class LocalApiService {
         std::uint8_t* packet,
         std::size_t capacity,
         std::size_t& length);
+    InboxResult accept_inbound(const std::uint8_t* packet, std::size_t length);
+    std::size_t inbox_count() const;
 
   private:
     void handle_status();

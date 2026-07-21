@@ -13,7 +13,7 @@
 
 namespace mesh::config {
 
-inline constexpr char kFirmwareVersion[] = "0.3.0-dev";
+inline constexpr char kFirmwareVersion[] = "0.4.0-dev";
 inline constexpr std::uint16_t kNodeId = MESH_NODE_ID;
 inline constexpr float kRadioFrequencyMHz = 866.0F;
 inline constexpr float kRadioBandwidthKHz = 125.0F;
@@ -26,6 +26,7 @@ inline constexpr float kRadioTcxoVoltage = 1.6F;
 inline constexpr char kAccessPointPassword[] = MESH_AP_PASSWORD;
 inline constexpr std::uint16_t kLocalApiPort = 80;
 inline constexpr std::size_t kMaximumClientSessionIdLength = 64;
+inline constexpr std::size_t kMaximumPullBatch = 4;
 
 inline constexpr std::uint32_t kAcknowledgementTimeoutMs = 1200;
 inline constexpr std::uint8_t kCadAttempts = 3;

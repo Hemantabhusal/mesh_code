@@ -94,6 +94,16 @@ bool LocalApiService::pop_outbound(
     return state_.pop_outbound(packet, capacity, length);
 }
 
+InboxResult LocalApiService::accept_inbound(
+    const std::uint8_t* packet,
+    std::size_t length) {
+    return state_.accept_inbound(packet, length);
+}
+
+std::size_t LocalApiService::inbox_count() const {
+    return state_.inbox_count();
+}
+
 void LocalApiService::handle_status() {
     char response[256]{};
     std::snprintf(
@@ -101,12 +111,13 @@ void LocalApiService::handle_status() {
         sizeof(response),
         "{\"api_version\":1,\"firmware_version\":\"%s\",\"node_id\":%u,"
         "\"radio_ready\":%s,\"registered_clients\":%u,"
-        "\"volatile_queue_depth\":%u}",
+        "\"volatile_queue_depth\":%u,\"volatile_inbox_depth\":%u}",
         config::kFirmwareVersion,
         config::kNodeId,
         radio_ready_ ? "true" : "false",
         static_cast<unsigned>(state_.registered_count()),
-        static_cast<unsigned>(state_.queued_count()));
+        static_cast<unsigned>(state_.queued_count()),
+        static_cast<unsigned>(state_.inbox_count()));
     server_.send(200, kJsonContentType, response);
 }
 
@@ -192,7 +203,31 @@ void LocalApiService::handle_pull() {
         send_error(401, "unauthorized");
         return;
     }
-    server_.send(204);
+
+    String response = "{\"packets\":[";
+    response.reserve(
+        config::kMaximumPullBatch * protocol::kMaxPacketSize * 2 + 32);
+    std::array<std::uint8_t, protocol::kMaxPacketSize> packet{};
+    std::size_t pulled_count = 0;
+    for (; pulled_count < config::kMaximumPullBatch; ++pulled_count) {
+        std::size_t packet_length = 0;
+        if (!state_.pop_inbound(
+                token, packet.data(), packet.size(), packet_length)) {
+            break;
+        }
+        if (pulled_count != 0) {
+            response += ',';
+        }
+        response += '"';
+        response += encode_hex(packet.data(), packet_length);
+        response += '"';
+    }
+    if (pulled_count == 0) {
+        server_.send(204);
+        return;
+    }
+    response += "]}";
+    server_.send(200, kJsonContentType, response);
 }
 
 void LocalApiService::handle_not_found() {

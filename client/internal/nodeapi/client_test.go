@@ -1,6 +1,7 @@
 package nodeapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -17,7 +18,7 @@ func TestClientStatusDecodesNodeState(t *testing.T) {
 			t.Fatalf("request = %s %s, want GET /v1/status", request.Method, request.URL.Path)
 		}
 		writer.Header().Set("Content-Type", "application/json")
-		_, _ = writer.Write([]byte(`{"api_version":1,"firmware_version":"0.3.0-dev","node_id":2,"radio_ready":true,"registered_clients":1,"volatile_queue_depth":0}`))
+		_, _ = writer.Write([]byte(`{"api_version":1,"firmware_version":"0.3.0-dev","node_id":2,"radio_ready":true,"registered_clients":1,"volatile_queue_depth":0,"volatile_inbox_depth":3}`))
 	}))
 	defer server.Close()
 
@@ -31,6 +32,51 @@ func TestClientStatusDecodesNodeState(t *testing.T) {
 	}
 	if status.APIVersion != 1 || status.NodeID != 2 || !status.RadioReady {
 		t.Fatalf("Status() = %#v", status)
+	}
+	if status.VolatileInboxDepth != 3 {
+		t.Fatalf("VolatileInboxDepth = %d, want 3", status.VolatileInboxDepth)
+	}
+}
+
+func TestClientPullDecodesPacketBatch(t *testing.T) {
+	const token = "000102030405060708090a0b0c0d0e0f"
+	first := make([]byte, protocol.HeaderSize)
+	second := make([]byte, protocol.HeaderSize+3)
+	first[0] = 0x02
+	second[0] = 0x02
+	second[protocol.HeaderSize] = 0x7f
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/v1/register":
+			writer.WriteHeader(http.StatusCreated)
+			_, _ = writer.Write([]byte(`{"session_token":"` + token + `"}`))
+		case "/v1/pull":
+			if request.Header.Get("Authorization") != "Bearer "+token {
+				t.Fatalf("Authorization = %q", request.Header.Get("Authorization"))
+			}
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = writer.Write([]byte(`{"packets":["` +
+				hex.EncodeToString(first) + `","` + hex.EncodeToString(second) + `"]}`))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL, server.Client())
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := client.Register(context.Background(), [8]byte{1}, "pull-test"); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	packets, err := client.Pull(context.Background())
+	if err != nil {
+		t.Fatalf("Pull() error = %v", err)
+	}
+	if len(packets) != 2 || !bytes.Equal(packets[0], first) || !bytes.Equal(packets[1], second) {
+		t.Fatalf("Pull() packets differ: %#v", packets)
 	}
 }
 

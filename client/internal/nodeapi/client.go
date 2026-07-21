@@ -31,6 +31,7 @@ type Status struct {
 	RadioReady         bool   `json:"radio_ready"`
 	RegisteredClients  int    `json:"registered_clients"`
 	VolatileQueueDepth int    `json:"volatile_queue_depth"`
+	VolatileInboxDepth int    `json:"volatile_inbox_depth"`
 }
 
 type Error struct {
