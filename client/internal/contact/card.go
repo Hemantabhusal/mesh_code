@@ -73,6 +73,18 @@ func (c Card) Hash() (security.UserHash, error) {
 	return hash, nil
 }
 
+// PublicKeyBytes returns the validated X25519 public key carried by the card.
+func (c Card) PublicKeyBytes() ([]byte, error) {
+	if err := c.validate(); err != nil {
+		return nil, err
+	}
+	publicKey, err := base64.RawURLEncoding.DecodeString(c.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("decode contact public key: %w", err)
+	}
+	return publicKey, nil
+}
+
 func (c Card) validate() error {
 	if c.Scheme != contactScheme {
 		return fmt.Errorf("unsupported contact scheme %q", c.Scheme)
