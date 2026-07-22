@@ -268,11 +268,7 @@ func (w *Window) sendCurrent() {
 			}
 			w.refreshConversation()
 			if err != nil {
-				if message.ID != "" {
-					w.status.SetText("Waiting for node: " + err.Error())
-				} else {
-					w.status.SetText("Send failed: " + err.Error())
-				}
+				w.status.SetText("Send failed: " + err.Error())
 				return
 			}
 			w.status.SetText("Stored durably on node.")
@@ -362,16 +358,12 @@ func formatState(state history.State) string {
 	switch state {
 	case history.StateSubmitting:
 		return "Submitting"
-	case history.StateWaitingForNode:
-		return "Waiting for node"
 	case history.StateQueuedOnNode:
 		return "Queued on node (durable)"
 	case history.StateTransmitting:
 		return "Transmitting / retrying"
 	case history.StateWaitingAck:
 		return "Waiting for delivery acknowledgement"
-	case history.StateSent:
-		return "Sent"
 	case history.StateDelivered:
 		return "Delivered"
 	case history.StateReceived:

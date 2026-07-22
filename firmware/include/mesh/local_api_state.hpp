@@ -20,11 +20,6 @@ inline constexpr std::size_t kMaximumSnapshotSize =
     8 + kPersistentOutboundCapacity * (4 + protocol::kMaxPacketSize) +
     kPersistentInboundCapacity * (2 + protocol::kMaxPacketSize) + 4;
 
-// Compatibility names are retained for existing status consumers while the
-// underlying records become persistent in Phase 3.
-inline constexpr std::size_t kVolatileOutboundCapacity = kPersistentOutboundCapacity;
-inline constexpr std::size_t kVolatileInboundCapacity = kPersistentInboundCapacity;
-
 using UserHash = std::array<std::uint8_t, 8>;
 using MessageId = std::array<std::uint8_t, 16>;
 

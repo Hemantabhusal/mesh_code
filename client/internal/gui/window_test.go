@@ -203,7 +203,7 @@ func TestWindowReportsFailedDirectSend(t *testing.T) {
 	view, _, cleanup := newWindowWithContact(t)
 	defer cleanup()
 	direct := &fakeDirectMessenger{
-		sendResult: history.Message{ID: "saved", State: history.StateWaitingForNode},
+		sendResult: history.Message{ID: "saved", State: history.StateFailed},
 		sendError:  errors.New("node unavailable"),
 	}
 	view.direct = direct
@@ -213,8 +213,8 @@ func TestWindowReportsFailedDirectSend(t *testing.T) {
 
 	view.sendCurrent()
 	waitForGUI(t, func() bool { return strings.Contains(view.status.Text, "node unavailable") })
-	if !strings.Contains(view.status.Text, "Waiting for node") {
-		t.Fatalf("status = %q, want waiting state and error", view.status.Text)
+	if view.status.Text != "Send failed: node unavailable" {
+		t.Fatalf("status = %q, want send failure and error", view.status.Text)
 	}
 }
 

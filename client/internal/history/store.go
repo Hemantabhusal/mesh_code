@@ -30,16 +30,14 @@ const (
 type State string
 
 const (
-	StateSubmitting     State = "submitting"
-	StateWaitingForNode State = "waiting_for_node"
-	StateQueuedOnNode   State = "queued_on_node"
-	StateTransmitting   State = "transmitting"
-	StateWaitingAck     State = "waiting_ack"
-	StateSent           State = "sent"
-	StateDelivered      State = "delivered"
-	StateReceived       State = "received"
-	StateFailed         State = "failed"
-	StateExpired        State = "expired"
+	StateSubmitting   State = "submitting"
+	StateQueuedOnNode State = "queued_on_node"
+	StateTransmitting State = "transmitting"
+	StateWaitingAck   State = "waiting_ack"
+	StateDelivered    State = "delivered"
+	StateReceived     State = "received"
+	StateFailed       State = "failed"
+	StateExpired      State = "expired"
 )
 
 type Message struct {
@@ -392,11 +390,9 @@ func validateMessageID(messageID string) error {
 func validState(state State) bool {
 	switch state {
 	case StateSubmitting,
-		StateWaitingForNode,
 		StateQueuedOnNode,
 		StateTransmitting,
 		StateWaitingAck,
-		StateSent,
 		StateDelivered,
 		StateReceived,
 		StateFailed,
@@ -409,7 +405,7 @@ func validState(state State) bool {
 
 func validOutgoingTransition(current, next State) bool {
 	switch current {
-	case StateSubmitting, StateWaitingForNode:
+	case StateSubmitting:
 		return next == StateQueuedOnNode || next == StateFailed || next == StateExpired
 	case StateQueuedOnNode:
 		return next == StateTransmitting || next == StateWaitingAck ||
@@ -417,7 +413,7 @@ func validOutgoingTransition(current, next State) bool {
 	case StateTransmitting:
 		return next == StateWaitingAck || next == StateDelivered ||
 			next == StateFailed || next == StateExpired
-	case StateWaitingAck, StateSent:
+	case StateWaitingAck:
 		return next == StateDelivered || next == StateFailed || next == StateExpired
 	default:
 		return false
@@ -430,13 +426,13 @@ func validReconciledTransition(current, next State) bool {
 	}
 	rank := func(state State) int {
 		switch state {
-		case StateSubmitting, StateWaitingForNode:
+		case StateSubmitting:
 			return 0
 		case StateQueuedOnNode:
 			return 1
 		case StateTransmitting:
 			return 2
-		case StateWaitingAck, StateSent:
+		case StateWaitingAck:
 			return 3
 		default:
 			return -1

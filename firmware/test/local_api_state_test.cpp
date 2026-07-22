@@ -437,7 +437,7 @@ int main() {
         assert(state.register_client(kUserA, kTokenA));
         std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
         for (std::size_t index = 0;
-             index < mesh::local_api::kVolatileOutboundCapacity;
+             index < mesh::local_api::kPersistentOutboundCapacity;
              ++index) {
             const auto length = make_packet(
                 PacketFields{}, packet, static_cast<std::uint8_t>(index));

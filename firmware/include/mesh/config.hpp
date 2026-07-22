@@ -29,7 +29,6 @@ inline constexpr std::uint16_t kLocalApiPort = 80;
 inline constexpr std::size_t kMaximumClientSessionIdLength = 64;
 inline constexpr std::size_t kMaximumPullBatch = 4;
 
-inline constexpr std::uint32_t kAcknowledgementTimeoutMs = 1200;
 inline constexpr std::uint8_t kCadAttempts = 3;
 inline constexpr std::uint32_t kCadBackoffMinimumMs = 30;
 inline constexpr std::uint32_t kCadBackoffMaximumMs = 120;
