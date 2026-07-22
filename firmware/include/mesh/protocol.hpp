@@ -53,4 +53,9 @@ bool decode_header(
     Header& header,
     std::uint16_t& payload_length);
 
+bool make_custody_ack(
+    const Header& received,
+    std::uint16_t local_node_id,
+    Header& acknowledgement);
+
 }  // namespace mesh::protocol

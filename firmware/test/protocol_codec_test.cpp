@@ -54,4 +54,32 @@ int main() {
         mesh::protocol::kMaxPayloadSize + 1,
         encoded.data(),
         encoded.size()));
+
+    Header data{};
+    data.version = mesh::protocol::kVersion2;
+    data.type = PacketType::Data;
+    data.ttl = 1;
+    data.source_node = 1;
+    data.destination_node = 4;
+    data.next_hop_node = 4;
+    data.message_id[0] = 0x42;
+    data.sender_hash[0] = 0xa1;
+    data.recipient_hash[0] = 0xb4;
+
+    Header custody{};
+    assert(mesh::protocol::make_custody_ack(data, 4, custody));
+    assert(custody.version == mesh::protocol::kVersion2);
+    assert(custody.type == PacketType::CustodyAcknowledgement);
+    assert(custody.ttl == 1 && custody.flags == 0);
+    assert(custody.source_node == 4 && custody.destination_node == 1 &&
+           custody.next_hop_node == 1);
+    assert(custody.message_id == data.message_id);
+    assert(custody.sender_hash == data.recipient_hash);
+    assert(custody.recipient_hash == data.sender_hash);
+
+    data.destination_node = 3;
+    assert(!mesh::protocol::make_custody_ack(data, 4, custody));
+    data.destination_node = 4;
+    data.type = PacketType::CustodyAcknowledgement;
+    assert(!mesh::protocol::make_custody_ack(data, 4, custody));
 }

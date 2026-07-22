@@ -5,6 +5,7 @@
 
 #include <WebServer.h>
 
+#include "mesh/littlefs_state_persistence.hpp"
 #include "mesh/local_api_state.hpp"
 
 namespace mesh::local_api {
@@ -15,11 +16,21 @@ class LocalApiService {
 
     bool begin(bool radio_ready);
     void poll();
-    bool pop_outbound(
+    bool next_outbound(
+        std::uint32_t now_ms,
         std::uint8_t* packet,
         std::size_t capacity,
         std::size_t& length);
+    bool record_outbound_attempt(
+        protocol::PacketType type,
+        const MessageId& message_id,
+        std::uint32_t now_ms,
+        bool transmitted,
+        std::uint32_t jitter_ms);
     InboxResult accept_inbound(const std::uint8_t* packet, std::size_t length);
+    CustodyResult accept_custody_ack(
+        const std::uint8_t* packet,
+        std::size_t length);
     std::size_t inbox_count() const;
 
   private:
@@ -27,12 +38,16 @@ class LocalApiService {
     void handle_register();
     void handle_send();
     void handle_pull();
+    void handle_pull_ack();
+    void handle_outbox();
+    void handle_delivery_confirm();
     void handle_not_found();
 
     bool authorization_token(SessionToken& token);
     void send_error(int status_code, const char* status);
 
     WebServer server_;
+    LittleFsStatePersistence persistence_;
     LocalApiState state_;
     bool radio_ready_{};
 };

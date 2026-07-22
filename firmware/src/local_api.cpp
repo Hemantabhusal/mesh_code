@@ -59,10 +59,15 @@ String encode_hex(const std::uint8_t* input, std::size_t input_size) {
 }  // namespace
 
 LocalApiService::LocalApiService()
-    : server_(config::kLocalApiPort), state_(config::kNodeId) {}
+    : server_(config::kLocalApiPort), state_(config::kNodeId, &persistence_) {}
 
 bool LocalApiService::begin(bool radio_ready) {
     radio_ready_ = radio_ready;
+
+    if (!persistence_.begin() || !state_.begin()) {
+        Serial.println("PERSISTENCE_INIT_FAILED");
+        return false;
+    }
 
     WiFi.mode(WIFI_AP);
     const String ssid = String("MeshNode-") + config::kNodeId;
@@ -76,6 +81,11 @@ bool LocalApiService::begin(bool radio_ready) {
     server_.on("/v1/register", HTTP_POST, [this]() { handle_register(); });
     server_.on("/v1/send", HTTP_POST, [this]() { handle_send(); });
     server_.on("/v1/pull", HTTP_GET, [this]() { handle_pull(); });
+    server_.on("/v1/pull/ack", HTTP_POST, [this]() { handle_pull_ack(); });
+    server_.on("/v1/outbox", HTTP_GET, [this]() { handle_outbox(); });
+    server_.on("/v1/delivery/confirm", HTTP_POST, [this]() {
+        handle_delivery_confirm();
+    });
     server_.onNotFound([this]() { handle_not_found(); });
     server_.begin();
 
@@ -87,17 +97,34 @@ void LocalApiService::poll() {
     server_.handleClient();
 }
 
-bool LocalApiService::pop_outbound(
+bool LocalApiService::next_outbound(
+    std::uint32_t now_ms,
     std::uint8_t* packet,
     std::size_t capacity,
     std::size_t& length) {
-    return state_.pop_outbound(packet, capacity, length);
+    return state_.next_outbound(now_ms, packet, capacity, length);
+}
+
+bool LocalApiService::record_outbound_attempt(
+    protocol::PacketType type,
+    const MessageId& message_id,
+    std::uint32_t now_ms,
+    bool transmitted,
+    std::uint32_t jitter_ms) {
+    return state_.record_outbound_attempt(
+        type, message_id, now_ms, transmitted, jitter_ms);
 }
 
 InboxResult LocalApiService::accept_inbound(
     const std::uint8_t* packet,
     std::size_t length) {
     return state_.accept_inbound(packet, length);
+}
+
+CustodyResult LocalApiService::accept_custody_ack(
+    const std::uint8_t* packet,
+    std::size_t length) {
+    return state_.accept_custody_ack(packet, length);
 }
 
 std::size_t LocalApiService::inbox_count() const {
@@ -111,7 +138,7 @@ void LocalApiService::handle_status() {
         sizeof(response),
         "{\"api_version\":1,\"firmware_version\":\"%s\",\"node_id\":%u,"
         "\"radio_ready\":%s,\"registered_clients\":%u,"
-        "\"volatile_queue_depth\":%u,\"volatile_inbox_depth\":%u}",
+        "\"persistent_queue_depth\":%u,\"persistent_inbox_depth\":%u}",
         config::kFirmwareVersion,
         config::kNodeId,
         radio_ready_ ? "true" : "false",
@@ -182,7 +209,7 @@ void LocalApiService::handle_send() {
 
     switch (state_.submit(token, packet.data(), packet_length)) {
     case SubmitResult::Accepted:
-        server_.send(202, kJsonContentType, "{\"status\":\"accepted_volatile\"}");
+        server_.send(202, kJsonContentType, "{\"status\":\"accepted_durable\"}");
         return;
     case SubmitResult::Unauthorized:
         send_error(401, "unauthorized");
@@ -192,6 +219,9 @@ void LocalApiService::handle_send() {
         return;
     case SubmitResult::QueueFull:
         send_error(503, "queue_full");
+        return;
+    case SubmitResult::StorageError:
+        send_error(500, "storage_error");
         return;
     }
     send_error(500, "internal_error");
@@ -211,8 +241,8 @@ void LocalApiService::handle_pull() {
     std::size_t pulled_count = 0;
     for (; pulled_count < config::kMaximumPullBatch; ++pulled_count) {
         std::size_t packet_length = 0;
-        if (!state_.pop_inbound(
-                token, packet.data(), packet.size(), packet_length)) {
+        if (!state_.read_inbound(
+                token, pulled_count, packet.data(), packet.size(), packet_length)) {
             break;
         }
         if (pulled_count != 0) {
@@ -228,6 +258,125 @@ void LocalApiService::handle_pull() {
     }
     response += "]}";
     server_.send(200, kJsonContentType, response);
+}
+
+void LocalApiService::handle_pull_ack() {
+    SessionToken token{};
+    if (!authorization_token(token) || !state_.authorized(token)) {
+        send_error(401, "unauthorized");
+        return;
+    }
+    if (!server_.hasArg("packet_type") || !server_.hasArg("source_node") ||
+        !server_.hasArg("message_id")) {
+        send_error(400, "invalid_acknowledgement");
+        return;
+    }
+
+    const auto packet_type_value = server_.arg("packet_type").toInt();
+    const auto source_node_value = server_.arg("source_node").toInt();
+    if ((packet_type_value != static_cast<long>(protocol::PacketType::Data) &&
+         packet_type_value != static_cast<long>(protocol::PacketType::DeliveryAcknowledgement)) ||
+        source_node_value <= 0 || source_node_value >= UINT16_MAX) {
+        send_error(422, "invalid_acknowledgement");
+        return;
+    }
+    MessageId message_id{};
+    if (!decode_hex(
+            server_.arg("message_id"), message_id.data(), message_id.size())) {
+        send_error(422, "invalid_acknowledgement");
+        return;
+    }
+
+    const auto result = state_.acknowledge_inbound(
+        token,
+        static_cast<protocol::PacketType>(packet_type_value),
+        static_cast<std::uint16_t>(source_node_value),
+        message_id);
+    switch (result) {
+    case RemoveResult::Removed:
+        server_.send(204);
+        return;
+    case RemoveResult::NotFound:
+        send_error(404, "packet_not_found");
+        return;
+    case RemoveResult::Unauthorized:
+        send_error(401, "unauthorized");
+        return;
+    case RemoveResult::StorageError:
+        send_error(500, "storage_error");
+        return;
+    }
+}
+
+void LocalApiService::handle_outbox() {
+    SessionToken token{};
+    if (!authorization_token(token) || !state_.authorized(token)) {
+        send_error(401, "unauthorized");
+        return;
+    }
+
+    std::array<OutboxStatus, kPersistentOutboundCapacity> statuses{};
+    const auto count = state_.outbox_statuses(
+        token, statuses.data(), statuses.size());
+    String response = "{\"messages\":[";
+    response.reserve(count * 80 + 32);
+    for (std::size_t index = 0; index < count; ++index) {
+        if (index != 0) {
+            response += ',';
+        }
+        const char* state = "queued";
+        switch (statuses[index].state) {
+        case TransportState::Queued:
+            state = "queued";
+            break;
+        case TransportState::Transmitting:
+            state = "transmitting";
+            break;
+        case TransportState::WaitingAcknowledgement:
+            state = "waiting_ack";
+            break;
+        case TransportState::Expired:
+            state = "expired";
+            break;
+        }
+        response += "{\"message_id\":\"";
+        response += encode_hex(
+            statuses[index].message_id.data(), statuses[index].message_id.size());
+        response += "\",\"state\":\"";
+        response += state;
+        response += "\"}";
+    }
+    response += "]}";
+    server_.send(200, kJsonContentType, response);
+}
+
+void LocalApiService::handle_delivery_confirm() {
+    SessionToken token{};
+    if (!authorization_token(token) || !state_.authorized(token)) {
+        send_error(401, "unauthorized");
+        return;
+    }
+    MessageId message_id{};
+    if (!server_.hasArg("message_id") ||
+        !decode_hex(
+            server_.arg("message_id"), message_id.data(), message_id.size())) {
+        send_error(422, "invalid_confirmation");
+        return;
+    }
+    switch (state_.confirm_delivery(token, message_id)) {
+    case RemoveResult::Removed:
+        server_.send(204);
+        return;
+    case RemoveResult::NotFound:
+        send_error(404, "message_not_found");
+        return;
+    case RemoveResult::Unauthorized:
+        send_error(401, "unauthorized");
+        return;
+    case RemoveResult::StorageError:
+        send_error(500, "storage_error");
+        return;
+    }
 }
 
 void LocalApiService::handle_not_found() {

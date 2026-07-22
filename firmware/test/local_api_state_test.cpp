@@ -6,11 +6,16 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 using mesh::local_api::InboxResult;
 using mesh::local_api::LocalApiState;
+using mesh::local_api::LoadResult;
+using mesh::local_api::RemoveResult;
 using mesh::local_api::SessionToken;
+using mesh::local_api::StatePersistence;
 using mesh::local_api::SubmitResult;
+using mesh::local_api::TransportState;
 
 namespace {
 
@@ -41,6 +46,42 @@ struct PacketFields {
     mesh::protocol::PacketType type{mesh::protocol::PacketType::Data};
 };
 
+class MemoryPersistence final : public StatePersistence {
+  public:
+    LoadResult load(
+        std::uint8_t* output,
+        std::size_t capacity,
+        std::size_t& length) override {
+        if (load_error) {
+            return LoadResult::Error;
+        }
+        if (bytes.empty()) {
+            length = 0;
+            return LoadResult::NotFound;
+        }
+        if (output == nullptr || capacity < bytes.size()) {
+            return LoadResult::Error;
+        }
+        std::copy(bytes.begin(), bytes.end(), output);
+        length = bytes.size();
+        return LoadResult::Loaded;
+    }
+
+    bool save(const std::uint8_t* input, std::size_t length) override {
+        if (save_error || input == nullptr) {
+            return false;
+        }
+        bytes.assign(input, input + length);
+        ++save_count;
+        return true;
+    }
+
+    std::vector<std::uint8_t> bytes{};
+    bool load_error{};
+    bool save_error{};
+    std::size_t save_count{};
+};
+
 std::size_t make_packet(
     const PacketFields& fields,
     std::array<std::uint8_t, mesh::protocol::kMaxPacketSize>& encoded,
@@ -65,9 +106,212 @@ std::size_t make_packet(
     return mesh::protocol::kHeaderSize + payload_length;
 }
 
+std::size_t make_custody_ack(
+    std::array<std::uint8_t, mesh::protocol::kMaxPacketSize>& encoded,
+    std::uint8_t marker = 0x42) {
+    mesh::protocol::Header header{};
+    header.version = mesh::protocol::kVersion2;
+    header.type = mesh::protocol::PacketType::CustodyAcknowledgement;
+    header.ttl = 1;
+    header.source_node = 4;
+    header.destination_node = 1;
+    header.next_hop_node = 1;
+    header.message_id[0] = marker;
+    header.sender_hash = kUserB;
+    header.recipient_hash = kUserA;
+    assert(mesh::protocol::encode_header(
+        header, 0, encoded.data(), encoded.size()));
+    return mesh::protocol::kHeaderSize;
+}
+
 }  // namespace
 
 int main() {
+    {
+        MemoryPersistence persistence;
+        LocalApiState state(1, &persistence);
+        assert(state.begin());
+        assert(state.register_client(kUserA, kTokenA));
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_packet(PacketFields{}, packet);
+        assert(state.submit(kTokenA, packet.data(), length) == SubmitResult::Accepted);
+        assert(persistence.save_count == 1);
+
+        LocalApiState restored(1, &persistence);
+        assert(restored.begin());
+        assert(restored.queued_count() == 1);
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> due{};
+        std::size_t due_length = 0;
+        assert(restored.next_outbound(0, due.data(), due.size(), due_length));
+        assert(due_length == length);
+        assert(std::equal(packet.begin(), packet.begin() + length, due.begin()));
+    }
+
+    {
+        MemoryPersistence persistence;
+        LocalApiState state(1, &persistence);
+        assert(state.begin());
+        assert(state.register_client(kUserA, kTokenA));
+        persistence.save_error = true;
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_packet(PacketFields{}, packet);
+        assert(state.submit(kTokenA, packet.data(), length) == SubmitResult::StorageError);
+        assert(state.queued_count() == 0);
+    }
+
+    {
+        MemoryPersistence persistence;
+        LocalApiState destination(4, &persistence);
+        assert(destination.begin());
+        assert(destination.register_client(kUserB, kTokenB));
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_packet(PacketFields{}, packet);
+        assert(destination.accept_inbound(packet.data(), length) == InboxResult::Accepted);
+        assert(destination.accept_inbound(packet.data(), length) == InboxResult::Duplicate);
+        assert(destination.inbox_count() == 1);
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> pulled{};
+        std::size_t pulled_length = 0;
+        assert(destination.read_inbound(
+            kTokenB, 0, pulled.data(), pulled.size(), pulled_length));
+        assert(destination.inbox_count() == 1);
+        assert(destination.acknowledge_inbound(
+                   kTokenB,
+                   mesh::protocol::PacketType::Data,
+                   1,
+                   mesh::protocol::Header{mesh::protocol::kVersion2,
+                                          mesh::protocol::PacketType::Data,
+                                          0,
+                                          1,
+                                          1,
+                                          4,
+                                          4,
+                                          {0x42},
+                                          kUserA,
+                                          kUserB}
+                       .message_id) == RemoveResult::Removed);
+        assert(destination.inbox_count() == 0);
+
+        LocalApiState restored(4, &persistence);
+        assert(restored.begin());
+        assert(restored.inbox_count() == 0);
+    }
+
+    {
+        MemoryPersistence persistence;
+        LocalApiState state(1, &persistence);
+        assert(state.begin());
+        assert(state.register_client(kUserA, kTokenA));
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_packet(PacketFields{}, packet);
+        assert(state.submit(kTokenA, packet.data(), length) == SubmitResult::Accepted);
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> due{};
+        std::size_t due_length = 0;
+        assert(state.next_outbound(100, due.data(), due.size(), due_length));
+        mesh::local_api::MessageId message_id{};
+        std::copy(packet.begin() + 10, packet.begin() + 26, message_id.begin());
+        assert(state.record_outbound_attempt(
+            mesh::protocol::PacketType::Data, message_id, 100, true, 250));
+        assert(!state.next_outbound(1349, due.data(), due.size(), due_length));
+        assert(state.next_outbound(1350, due.data(), due.size(), due_length));
+
+        mesh::local_api::OutboxStatus status{};
+        assert(state.outbox_statuses(kTokenA, &status, 1) == 1);
+        assert(status.state == TransportState::Transmitting);
+    }
+
+    {
+        MemoryPersistence persistence;
+        persistence.bytes = {0x00, 0x01, 0x02};
+        LocalApiState state(1, &persistence);
+        assert(!state.begin());
+    }
+
+    {
+        MemoryPersistence persistence;
+        LocalApiState state(1, &persistence);
+        assert(state.begin());
+        assert(state.register_client(kUserA, kTokenA));
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_packet(PacketFields{}, packet);
+        assert(state.submit(kTokenA, packet.data(), length) == SubmitResult::Accepted);
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> custody{};
+        const auto custody_length = make_custody_ack(custody);
+        assert(state.accept_custody_ack(custody.data(), custody_length) ==
+               mesh::local_api::CustodyResult::Accepted);
+
+        mesh::local_api::OutboxStatus status{};
+        assert(state.outbox_statuses(kTokenA, &status, 1) == 1);
+        assert(status.state == TransportState::WaitingAcknowledgement);
+        std::size_t due_length = 0;
+        assert(!state.next_outbound(100000, packet.data(), packet.size(), due_length));
+
+        assert(state.confirm_delivery(kTokenA, status.message_id) ==
+               RemoveResult::Removed);
+        assert(state.queued_count() == 0);
+    }
+
+    {
+        MemoryPersistence persistence;
+        LocalApiState state(1, &persistence);
+        assert(state.begin());
+        assert(state.register_client(kUserA, kTokenA));
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        auto fields = PacketFields{};
+        fields.type = mesh::protocol::PacketType::DeliveryAcknowledgement;
+        const auto length = make_packet(fields, packet);
+        assert(state.submit(kTokenA, packet.data(), length) == SubmitResult::Accepted);
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> custody{};
+        const auto custody_length = make_custody_ack(custody);
+        assert(state.accept_custody_ack(custody.data(), custody_length) ==
+               mesh::local_api::CustodyResult::Accepted);
+        assert(state.queued_count() == 0);
+    }
+
+    {
+        MemoryPersistence persistence;
+        LocalApiState state(1, &persistence);
+        assert(state.begin());
+        assert(state.register_client(kUserA, kTokenA));
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_packet(PacketFields{}, packet);
+        assert(state.submit(kTokenA, packet.data(), length) == SubmitResult::Accepted);
+        mesh::local_api::MessageId message_id{};
+        std::copy(packet.begin() + 10, packet.begin() + 26, message_id.begin());
+        for (std::uint8_t attempt = 0;
+             attempt < mesh::local_api::kMaximumDeliveryAttempts;
+             ++attempt) {
+            assert(state.record_outbound_attempt(
+                mesh::protocol::PacketType::Data,
+                message_id,
+                static_cast<std::uint32_t>(attempt) * 30000U,
+                false,
+                0));
+        }
+
+        mesh::local_api::OutboxStatus status{};
+        assert(state.outbox_statuses(kTokenA, &status, 1) == 1);
+        assert(status.state == TransportState::Expired);
+        std::size_t due_length = 0;
+        assert(!state.next_outbound(0xffffffffU, packet.data(), packet.size(), due_length));
+
+        LocalApiState restored(1, &persistence);
+        assert(restored.begin());
+        assert(restored.register_client(kUserA, kTokenA));
+        assert(restored.outbox_statuses(kTokenA, &status, 1) == 1);
+        assert(status.state == TransportState::Expired);
+    }
+
     {
         LocalApiState state(1);
         assert(state.register_client(kUserA, kTokenA));
@@ -85,10 +329,10 @@ int main() {
 
         std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> drained{};
         std::size_t drained_length = 0;
-        assert(state.pop_outbound(drained.data(), drained.size(), drained_length));
+        assert(state.next_outbound(0, drained.data(), drained.size(), drained_length));
         assert(drained_length == length);
         assert(std::equal(packet.begin(), packet.begin() + length, drained.begin()));
-        assert(state.queued_count() == 0);
+        assert(state.queued_count() == 1);
     }
 
     {
@@ -181,12 +425,19 @@ int main() {
 
         std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> pulled{};
         std::size_t pulled_length = 0;
-        assert(!destination.pop_inbound(
-            kTokenA, pulled.data(), pulled.size(), pulled_length));
-        assert(destination.pop_inbound(
-            kTokenB, pulled.data(), pulled.size(), pulled_length));
+        assert(!destination.read_inbound(
+            kTokenA, 0, pulled.data(), pulled.size(), pulled_length));
+        assert(destination.read_inbound(
+            kTokenB, 0, pulled.data(), pulled.size(), pulled_length));
         assert(pulled_length == length);
         assert(std::equal(packet.begin(), packet.begin() + length, pulled.begin()));
+        mesh::local_api::MessageId message_id{};
+        std::copy(packet.begin() + 10, packet.begin() + 26, message_id.begin());
+        assert(destination.acknowledge_inbound(
+                   kTokenB,
+                   mesh::protocol::PacketType::Data,
+                   1,
+                   message_id) == RemoveResult::Removed);
         assert(destination.inbox_count() == 0);
     }
 
@@ -228,11 +479,11 @@ int main() {
 
         std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> pulled{};
         std::size_t pulled_length = 0;
-        assert(destination.pop_inbound(
-            kTokenB, pulled.data(), pulled.size(), pulled_length));
+        assert(destination.read_inbound(
+            kTokenB, 0, pulled.data(), pulled.size(), pulled_length));
         assert(pulled[mesh::protocol::kHeaderSize] == 0xb1);
-        assert(destination.pop_inbound(
-            kTokenA, pulled.data(), pulled.size(), pulled_length));
+        assert(destination.read_inbound(
+            kTokenA, 0, pulled.data(), pulled.size(), pulled_length));
         assert(pulled[mesh::protocol::kHeaderSize] == 0xa1);
     }
 
@@ -240,7 +491,7 @@ int main() {
         LocalApiState destination(4);
         std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
         for (std::size_t index = 0;
-             index < mesh::local_api::kVolatileInboundCapacity;
+             index < mesh::local_api::kPerUserInboxCapacity;
              ++index) {
             const auto length = make_packet(
                 PacketFields{}, packet, static_cast<std::uint8_t>(index));

@@ -13,7 +13,7 @@
 
 namespace mesh::config {
 
-inline constexpr char kFirmwareVersion[] = "0.4.0-dev";
+inline constexpr char kFirmwareVersion[] = "0.5.0-dev";
 inline constexpr std::uint16_t kNodeId = MESH_NODE_ID;
 inline constexpr float kRadioFrequencyMHz = 866.0F;
 inline constexpr float kRadioBandwidthKHz = 125.0F;
@@ -32,6 +32,7 @@ inline constexpr std::uint32_t kAcknowledgementTimeoutMs = 1200;
 inline constexpr std::uint8_t kCadAttempts = 3;
 inline constexpr std::uint32_t kCadBackoffMinimumMs = 30;
 inline constexpr std::uint32_t kCadBackoffMaximumMs = 120;
+inline constexpr std::uint32_t kRetryJitterMaximumMs = 250;
 
 static_assert(kNodeId > 0 && kNodeId < UINT16_MAX, "MESH_NODE_ID must be 1..65534");
 static_assert(

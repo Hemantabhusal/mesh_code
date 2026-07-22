@@ -83,12 +83,42 @@ void handle_received_packet() {
 
     std::array<char, 33> message_id{};
     format_message_id(header.message_id, message_id);
+
+    if (header.type == mesh::protocol::PacketType::CustodyAcknowledgement) {
+        const auto result = local_api.accept_custody_ack(
+            packet.data(), received.length);
+        const char* status = "invalid";
+        switch (result) {
+        case mesh::local_api::CustodyResult::Accepted:
+            status = "accepted";
+            break;
+        case mesh::local_api::CustodyResult::NotMatched:
+            status = "not_matched";
+            break;
+        case mesh::local_api::CustodyResult::InvalidPacket:
+            status = "invalid";
+            break;
+        case mesh::local_api::CustodyResult::StorageError:
+            status = "storage_error";
+            break;
+        }
+        Serial.printf(
+            "CUSTODY_RX message=%s source=%u status=%s\n",
+            message_id.data(),
+            header.source_node,
+            status);
+        start_receiving();
+        return;
+    }
+
     const auto inbox_result =
         local_api.accept_inbound(packet.data(), received.length);
+    bool send_custody = false;
     switch (inbox_result) {
     case mesh::local_api::InboxResult::Accepted:
+        send_custody = true;
         Serial.printf(
-            "DIRECT_RX_STORED message=%s source=%u length=%u rssi=%.1fdBm "
+            "DIRECT_RX_DURABLE message=%s source=%u length=%u rssi=%.1fdBm "
             "snr=%.1fdB inbox=%u\n",
             message_id.data(),
             header.source_node,
@@ -96,6 +126,13 @@ void handle_received_packet() {
             received.rssi,
             received.snr,
             static_cast<unsigned>(local_api.inbox_count()));
+        break;
+    case mesh::local_api::InboxResult::Duplicate:
+        send_custody = true;
+        Serial.printf(
+            "DIRECT_RX_DUPLICATE message=%s source=%u\n",
+            message_id.data(),
+            header.source_node);
         break;
     case mesh::local_api::InboxResult::NotForNode:
         Serial.printf(
@@ -109,6 +146,35 @@ void handle_received_packet() {
     case mesh::local_api::InboxResult::QueueFull:
         Serial.printf("DIRECT_RX_DROPPED message=%s reason=inbox_full\n", message_id.data());
         break;
+    case mesh::local_api::InboxResult::StorageError:
+        Serial.printf("DIRECT_RX_REJECTED message=%s reason=storage_error\n", message_id.data());
+        break;
+    }
+
+    if (send_custody) {
+        mesh::protocol::Header custody_header{};
+        std::array<std::uint8_t, mesh::protocol::kHeaderSize> custody{};
+        if (!mesh::protocol::make_custody_ack(
+                header, mesh::config::kNodeId, custody_header) ||
+            !mesh::protocol::encode_header(
+                custody_header, 0, custody.data(), custody.size()) ||
+            !channel_is_available()) {
+            Serial.printf("CUSTODY_TX_FAILED message=%s reason=channel\n", message_id.data());
+        } else {
+            const auto radio_state =
+                radio_transport.transmit(custody.data(), custody.size());
+            if (radio_state == RADIOLIB_ERR_NONE) {
+                Serial.printf(
+                    "CUSTODY_TX message=%s destination=%u\n",
+                    message_id.data(),
+                    custody_header.destination_node);
+            } else {
+                Serial.printf(
+                    "CUSTODY_TX_FAILED message=%s reason=radio code=%d\n",
+                    message_id.data(),
+                    radio_state);
+            }
+        }
     }
     start_receiving();
 }
@@ -116,7 +182,9 @@ void handle_received_packet() {
 void handle_local_packet() {
     std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
     std::size_t length = 0;
-    if (!local_api.pop_outbound(packet.data(), packet.size(), length)) {
+    const auto now_ms = millis();
+    if (!local_api.next_outbound(
+            now_ms, packet.data(), packet.size(), length)) {
         return;
     }
 
@@ -131,35 +199,46 @@ void handle_local_packet() {
     std::array<char, 33> message_id{};
     format_message_id(header.message_id, message_id);
     const auto started_at_ms = millis();
+    bool transmitted = false;
     if (!channel_is_available()) {
         Serial.printf(
-            "DIRECT_TX_DROPPED message=%s destination=%u reason=channel_unavailable\n",
+            "DIRECT_TX_RETRY message=%s destination=%u reason=channel_unavailable\n",
             message_id.data(),
             header.destination_node);
         start_receiving();
-        return;
+    } else {
+        const auto radio_state = radio_transport.transmit(packet.data(), length);
+        const auto duration_ms = millis() - started_at_ms;
+        if (radio_state != RADIOLIB_ERR_NONE) {
+            Serial.printf(
+                "DIRECT_TX_RETRY message=%s destination=%u reason=radio_error "
+                "code=%d duration=%lums\n",
+                message_id.data(),
+                header.destination_node,
+                radio_state,
+                static_cast<unsigned long>(duration_ms));
+        } else {
+            transmitted = true;
+            Serial.printf(
+                "DIRECT_TX message=%s destination=%u length=%u duration=%lums\n",
+                message_id.data(),
+                header.destination_node,
+                static_cast<unsigned>(length),
+                static_cast<unsigned long>(duration_ms));
+        }
+        start_receiving();
     }
 
-    const auto radio_state = radio_transport.transmit(packet.data(), length);
-    const auto duration_ms = millis() - started_at_ms;
-    if (radio_state != RADIOLIB_ERR_NONE) {
-        Serial.printf(
-            "DIRECT_TX_DROPPED message=%s destination=%u reason=radio_error "
-            "code=%d duration=%lums\n",
-            message_id.data(),
-            header.destination_node,
-            radio_state,
-            static_cast<unsigned long>(duration_ms));
-        start_receiving();
-        return;
+    const auto jitter_ms = static_cast<std::uint32_t>(random(
+        0, static_cast<long>(mesh::config::kRetryJitterMaximumMs + 1)));
+    if (!local_api.record_outbound_attempt(
+            header.type,
+            header.message_id,
+            now_ms,
+            transmitted,
+            jitter_ms)) {
+        Serial.printf("OUTBOX_UPDATE_FAILED message=%s\n", message_id.data());
     }
-    Serial.printf(
-        "DIRECT_TX message=%s destination=%u length=%u duration=%lums\n",
-        message_id.data(),
-        header.destination_node,
-        static_cast<unsigned>(length),
-        static_cast<unsigned long>(duration_ms));
-    start_receiving();
 }
 
 }  // namespace
@@ -185,7 +264,7 @@ void setup() {
 
     start_receiving();
     if (!local_api.begin(true)) {
-        Serial.println("WIFI_AP_FAILED");
+        Serial.println("LOCAL_SERVICE_FAILED");
     }
     Serial.println("NODE_READY");
 }

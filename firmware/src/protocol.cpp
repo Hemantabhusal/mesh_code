@@ -96,4 +96,32 @@ bool decode_header(
     return true;
 }
 
+bool make_custody_ack(
+    const Header& received,
+    std::uint16_t local_node_id,
+    Header& acknowledgement) {
+    if (local_node_id == 0 || received.version != kVersion2 ||
+        (received.type != PacketType::Data &&
+         received.type != PacketType::DeliveryAcknowledgement) ||
+        received.flags != 0 || received.ttl != 1 ||
+        received.source_node == 0 || received.source_node == local_node_id ||
+        received.destination_node != local_node_id ||
+        received.next_hop_node != local_node_id) {
+        return false;
+    }
+
+    Header created{};
+    created.version = kVersion2;
+    created.type = PacketType::CustodyAcknowledgement;
+    created.ttl = 1;
+    created.source_node = local_node_id;
+    created.destination_node = received.source_node;
+    created.next_hop_node = received.source_node;
+    created.message_id = received.message_id;
+    created.sender_hash = received.recipient_hash;
+    created.recipient_hash = received.sender_hash;
+    acknowledgement = created;
+    return true;
+}
+
 }  // namespace mesh::protocol
