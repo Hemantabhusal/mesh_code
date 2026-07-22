@@ -17,7 +17,7 @@
 |---:|---|---|
 | 0. Hardware and raw LoRa | Complete | Four boards tested; 100-packet bidirectional PDR and CAD/backoff verified. |
 | 1. Wi-Fi AP and local API | Complete | Go client completed status, registration, authenticated send and empty pull against physical Nodes A and Z. |
-| 2. Identity, E2EE and direct messaging | Software implemented; hardware gate pending | Direct encrypted send/pull, volatile firmware inbox, LoRa forwarding, and manual GUI sync pass host/build tests. |
+| 2. Identity, E2EE and direct messaging | Complete | Twenty A-to-Z decryptions, one reverse message, recipient isolation, size rejection, metadata-only logs and RAM-loss-on-reset passed physically. |
 | 3. Mailbox, ACK and offline queue | Partially designed | Client history states exist; persistent node queue and mailbox are not implemented. |
 | 4. Multiple users per node | Not started | Multi-client node behavior is not implemented. |
 | 5. One-hop relay | Algorithm foundation | ETX candidate selection passes host tests; hardware forwarding is not implemented. |
@@ -51,9 +51,8 @@
 - Host-tested bounded ETX selection for direct and one-relay candidates.
 - Truthful client-side waiting state before a node accepts an outbound packet.
 
-The local node API is physically verified. Phase 2 direct messaging is now
-implemented through the software boundaries, but it remains unverified as a
-complete physical client-to-LoRa-to-client path. Persistent node queues,
+The local node API and Phase 2 direct encrypted messaging path are physically
+verified. Persistent node queues,
 authenticated acknowledgements, relay forwarding and route repair remain
 later-phase work.
 
@@ -78,12 +77,10 @@ later-phase work.
 
 ## Next Milestone
 
-Flash the Phase 2 firmware on Nodes A and Z, create separate client profiles,
-and run the physical acceptance gate: 20 A-to-Z decryptions in bounded batches,
-one Z-to-A message, oversize rejection, metadata-only serial logs, and a reset
-test proving that the temporary RAM inbox is not persistent.
+Review the completed Phase 2 boundary, then plan Phase 3 persistent LittleFS
+custody, retries, authenticated acknowledgements and status synchronization.
 
-## Phase 2 Software Implementation
+## Phase 2 Summary
 
 **Objective:** Exchange short authenticated encrypted messages directly between
 two client identities through Node A and Node Z without claiming persistence or
@@ -108,6 +105,20 @@ the selected GUI conversation only when **Check messages** is pressed.
 | Firmware state | Direct invariants, bounded outbound/inbound queues, recipient separation, and authenticated removal pass native tests |
 | GUI | Asynchronous send, truthful failure state, explicit sync, and peer-node configuration pass repeated tests |
 | Firmware builds | Node A and Node Z Phase 2 profiles compile successfully |
+
+**Physical evidence:**
+
+| Check | Result |
+|---|---|
+| A to Z direct path | 20/20 messages received and decrypted in batches of five |
+| Z to A reverse path | 1/1 message received and decrypted |
+| Recipient isolation | Wrong identity pulled 0 packets while all five correct-recipient packets remained; focused wrong-recipient HPKE test passed |
+| Maximum body | 101-byte message rejected before node submission with unchanged node depths |
+| Metadata-only logs | Unique plaintext marker absent; serial showed message ID, node IDs, length, duration, RSSI and SNR only |
+| Volatile inbox | Confirmed hard reset changed Node Z inbox depth from 1 to 0 |
+| Measured radio range | 112-120 byte packets, 208-218 ms TX, RSSI -15 to -19 dBm, SNR 11.8-13.8 dB |
+
+**Outcome:** Phase 2 passed its physical exit condition on 2026-07-22.
 
 **Known boundary:** Both node queues are volatile. `accepted_volatile` and
 `queued_on_node` are not delivery claims. Radio failures, node reset, or inbox

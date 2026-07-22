@@ -31,9 +31,12 @@ protocol/    Language-independent packet specification
 - Direct LoRa forwarding with CAD/backoff and metadata-only serial logs.
 - An authenticated, recipient-separated RAM inbox with manual GUI message pull.
 
-Phase 2 is implemented in software but has not yet passed its physical
-acceptance run. A successfully submitted GUI message becomes
-`queued_on_node`, which means only that the node accepted it into volatile RAM;
+Phase 2 passed its physical acceptance run on logical Nodes A and Z: 20 direct
+A-to-Z messages and one reverse message were received and decrypted, the
+message-size and recipient checks passed, serial output remained metadata-only,
+and reset cleared the volatile inbox as designed. A successfully submitted GUI
+message becomes `queued_on_node`, which means only that the node accepted it
+into volatile RAM;
 it does not mean radio or recipient delivery. Persistent node queues,
 acknowledgements, relay forwarding, and route repair remain later-phase work.
 

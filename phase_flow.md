@@ -284,7 +284,22 @@ Phase 1 is complete when a native Go client can reliably communicate with a Helt
 
 ## 5. Phase 2 - Identity, E2EE, And Direct Messaging
 
-**Status:** Software implementation complete on 2026-07-22; physical acceptance pending.
+**Status:** Complete on 2026-07-22.
+
+The physical acceptance run used logical Node A (node ID 1) and logical Node Z
+(node ID 4). Twenty A-to-Z messages were received and decrypted in bounded
+batches, and one reverse Z-to-A message was received. Serial logs contained
+only message IDs, node IDs, packet lengths, timing, RSSI and SNR—not the unique
+plaintext marker used for the log check.
+
+| Acceptance check | Verified result |
+|---|---|
+| Direct A to Z | 20/20 messages received and decrypted in batches of five |
+| Reverse Z to A | 1/1 message received and decrypted |
+| Recipient isolation | Unrelated registered identity pulled 0 packets while the five-packet inbox remained intact; wrong-recipient HPKE test passed |
+| Message bound | A 101-byte body was rejected before node submission; node queue depths remained unchanged |
+| Volatile boundary | Node Z inbox changed from 1 packet before reset to 0 after confirmed hard reset |
+| Radio evidence | 112-120 byte packets; 208-218 ms TX; RSSI -15 to -19 dBm; SNR 11.8-13.8 dB |
 
 The current Phase 2 implementation deliberately uses bounded RAM queues. It
 proves direct encrypted transport before Phase 3 adds LittleFS custody,
