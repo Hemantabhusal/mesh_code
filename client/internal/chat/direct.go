@@ -24,6 +24,7 @@ type PacketNode interface {
 	Outbox(context.Context) ([]nodeapi.OutboxStatus, error)
 	AcknowledgePulled(context.Context, protocol.Header) error
 	ConfirmDelivery(context.Context, protocol.MessageID) error
+	AcknowledgeOutbox(context.Context, protocol.MessageID) error
 }
 
 type SyncResult struct {
@@ -166,6 +167,17 @@ func (s *DirectService) reconcileOutbox(ctx context.Context) error {
 		}
 		if _, err := s.history.ReconcileOutgoingState(status.MessageID, next); err != nil {
 			return fmt.Errorf("synchronize outgoing message %s: %w", status.MessageID, err)
+		}
+		if status.State == nodeapi.TransportExpired {
+			encodedID, err := hex.DecodeString(status.MessageID)
+			if err != nil || len(encodedID) != len(protocol.MessageID{}) {
+				return fmt.Errorf("synchronize expired message: invalid message ID")
+			}
+			var messageID protocol.MessageID
+			copy(messageID[:], encodedID)
+			if err := s.node.AcknowledgeOutbox(ctx, messageID); err != nil {
+				return fmt.Errorf("acknowledge expired message %s: %w", status.MessageID, err)
+			}
 		}
 	}
 	return nil

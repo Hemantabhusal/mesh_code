@@ -80,7 +80,9 @@ bool LittleFsStatePersistence::save(
         return false;
     }
 
-    LittleFS.remove(kTemporaryPath);
+    // FILE_WRITE creates or truncates the temporary snapshot, including one
+    // left behind by an interrupted save. A preflight exists/remove call is
+    // intentionally avoided because this ESP32 VFS logs missing files as errors.
     File temporary = LittleFS.open(kTemporaryPath, FILE_WRITE);
     if (!temporary) {
         return false;

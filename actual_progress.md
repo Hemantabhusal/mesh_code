@@ -18,7 +18,7 @@
 | 0. Hardware and raw LoRa | Complete | Four boards tested; 100-packet bidirectional PDR and CAD/backoff verified. |
 | 1. Wi-Fi AP and local API | Complete | Go client completed status, registration, authenticated send and empty pull against physical Nodes A and Z. |
 | 2. Identity, E2EE and direct messaging | Complete | Twenty A-to-Z decryptions, one reverse message, recipient isolation, size rejection, metadata-only logs and RAM-loss-on-reset passed physically. |
-| 3. Mailbox, ACK and offline queue | Software implemented; hardware gate pending | LittleFS snapshots, retry/expiry, custody ACK, authenticated DELIVERY_ACK, non-destructive pull and state synchronization pass host/build tests. |
+| 3. Mailbox, ACK and offline queue | Complete | A/Z hardware proved durable offline delivery, destination and sender restart recovery, bounded expiry, authenticated final delivery and terminal cleanup. |
 | 4. Multiple users per node | Not started | Multi-client node behavior is not implemented. |
 | 5. One-hop relay | Algorithm foundation | ETX candidate selection passes host tests; hardware forwarding is not implemented. |
 | 6. Route repair | Algorithm foundation | Candidate selection exists; failure detection and hardware recovery are not integrated. |
@@ -51,10 +51,9 @@
 - Host-tested bounded ETX selection for direct and one-relay candidates.
 - Truthful client-side waiting state before a node accepts an outbound packet.
 
-The local node API and Phase 2 direct encrypted messaging path are physically
-verified. Phase 3 persistence and acknowledgement behavior is software-tested
-but not yet accepted on hardware. Relay forwarding and route repair remain
-later-phase work.
+The local node API, direct encrypted messaging, durable queues, restart
+recovery and authenticated delivery acknowledgement are physically verified on
+Nodes A and Z. Relay forwarding and route repair remain later-phase work.
 
 ## Phase 1 Summary
 
@@ -77,10 +76,10 @@ later-phase work.
 
 ## Next Milestone
 
-Flash the corrected physical mapping—Node A on `/dev/ttyUSB0` with node ID 1
-and Node Z on `/dev/ttyUSB1` with node ID 4—then run the bounded Phase 3
-restart, offline-client, retry, queue-full and verified-delivery acceptance
-checks.
+Review the completed Phase 3 boundary, then design Phase 4's bounded two-users-
+per-node behavior before implementing it. The physically verified mapping is
+Node A on `/dev/ttyUSB0` with node ID 1 and Node Z on `/dev/ttyUSB1` with node
+ID 4.
 
 ## Phase 2 Summary
 
@@ -124,10 +123,10 @@ the selected GUI conversation only when **Check messages** is pressed.
 
 **Phase 2 boundary:** At Phase 2 completion both node queues were volatile;
 `accepted_volatile` and `queued_on_node` were not delivery claims. Phase 3 now
-implements LittleFS custody, retries and authenticated delivery acknowledgement
-in software, with physical verification still pending.
+implements and physically verifies LittleFS custody, retries and authenticated
+delivery acknowledgement.
 
-## Phase 3 Software Implementation
+## Phase 3 Summary
 
 **Objective:** Preserve direct encrypted packets across client disconnection
 and node restart, retry them autonomously, and distinguish node custody from
@@ -141,8 +140,9 @@ destination sends a header-only CUSTODY_ACK; final `delivered` state requires
 the sender client to open and validate an HPKE-protected DELIVERY_ACK.
 
 Local API v2 reports `accepted_durable`, persistent queue depths, per-user
-outbox states, non-destructive pull, authenticated pull removal and verified
-delivery cleanup. The GUI displays submitting, durable queueing,
+outbox states, non-destructive pull, authenticated pull removal, verified
+delivery cleanup and authenticated removal after the client persists an
+`expired` terminal state. The GUI displays submitting, durable queueing,
 transmitting/retrying, waiting for delivery acknowledgement, delivered and
 expired states.
 
@@ -155,10 +155,22 @@ expired states.
 | Builds | Node A, B, C and Z compile; A uses 16.8% RAM and 24.7% application flash |
 | Full gate | `make verify` passed Go tests, Go vet, protocol, routing, local API state and Node A build |
 
-**Known boundary:** Phase 3 is not complete until physical A/Z tests prove
-LittleFS recovery, autonomous retry, destination mailbox recovery and final
-authenticated delivery. CUSTODY_ACK prevents unnecessary retry but is not
-cryptographic delivery proof; only DELIVERY_ACK changes user-visible delivery.
+**Physical evidence:**
+
+| Check | Result |
+|---|---|
+| Offline recipient | `P3-AZ-01` remained in Z's durable inbox until its client connected; authenticated ACK changed A to `Delivered` and both active depths returned to zero |
+| Destination restart | `P3-RESTART-01` survived a hard reset of Z before client pull, then decrypted and completed delivery |
+| Bounded expiry | With Z held offline, `P3-SENDER-RESTART-01` stopped after eight transmissions and restored as `Expired` after A reboot |
+| Sender restart | `P3-RETRY-AFTER-RESTART` resumed with the same message ID after A reboot, reached Z, and completed authenticated delivery |
+| Terminal cleanup | An observed expired record returned HTTP 204 from authenticated `/v1/outbox/ack`; A then reported queue depth 0 |
+| Final node state | A and Z reported API v2, firmware 0.5.0-dev, `radio_ready=true`, queue depth 0 and inbox depth 0 |
+
+**Outcome:** Phase 3 passed its physical exit condition on 2026-07-22.
+CUSTODY_ACK prevents unnecessary retry but is not cryptographic delivery proof;
+only DELIVERY_ACK changes user-visible delivery. Queue-full and forged-ACK
+boundaries remain covered by deterministic host tests rather than additional
+physical repetition.
 
 ## Entry Template
 

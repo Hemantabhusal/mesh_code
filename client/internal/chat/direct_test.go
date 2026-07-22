@@ -3,6 +3,7 @@ package chat
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -16,18 +17,20 @@ import (
 )
 
 type fakePacketNode struct {
-	sent         [][]byte
-	pullBatches  [][][]byte
-	sendError    error
-	pullError    error
-	pullCalls    int
-	outbox       []nodeapi.OutboxStatus
-	acknowledged []protocol.Header
-	confirmed    []protocol.MessageID
-	operations   []string
-	ackError     error
-	confirmError error
-	outboxError  error
+	sent           [][]byte
+	pullBatches    [][][]byte
+	sendError      error
+	pullError      error
+	pullCalls      int
+	outbox         []nodeapi.OutboxStatus
+	acknowledged   []protocol.Header
+	confirmed      []protocol.MessageID
+	outboxAcked    []protocol.MessageID
+	operations     []string
+	ackError       error
+	confirmError   error
+	outboxAckError error
+	outboxError    error
 }
 
 func (f *fakePacketNode) Send(_ context.Context, packet []byte) error {
@@ -74,6 +77,15 @@ func (f *fakePacketNode) ConfirmDelivery(_ context.Context, messageID protocol.M
 	}
 	f.confirmed = append(f.confirmed, messageID)
 	f.operations = append(f.operations, "confirm")
+	return nil
+}
+
+func (f *fakePacketNode) AcknowledgeOutbox(_ context.Context, messageID protocol.MessageID) error {
+	if f.outboxAckError != nil {
+		return f.outboxAckError
+	}
+	f.outboxAcked = append(f.outboxAcked, messageID)
+	f.operations = append(f.operations, "ack-outbox")
 	return nil
 }
 
@@ -334,6 +346,49 @@ func TestDirectServiceReconcilesOutboxState(t *testing.T) {
 	}
 	if len(messages) != 1 || messages[0].State != history.StateWaitingAck {
 		t.Fatalf("messages = %#v", messages)
+	}
+}
+
+func TestDirectServicePersistsExpiredStateBeforeAcknowledgingOutbox(t *testing.T) {
+	_, recipient, senderService, _, senderHistory, recipientHistory, node := newDirectPair(t)
+	defer senderHistory.Close()
+	defer recipientHistory.Close()
+
+	outgoing, err := senderService.Send(
+		context.Background(),
+		1,
+		Contact{Card: contact.NewCard(recipient), Name: "Recipient"},
+		"expire safely",
+	)
+	if err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	node.outbox = []nodeapi.OutboxStatus{{
+		MessageID: outgoing.ID,
+		State:     nodeapi.TransportExpired,
+	}}
+	node.outboxAckError = errors.New("terminal acknowledgement unavailable")
+
+	if _, err := senderService.Sync(context.Background(), 1); err == nil {
+		t.Fatal("Sync() succeeded despite outbox acknowledgement failure")
+	}
+	messages, err := senderHistory.Messages(outgoing.PeerHash)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 1 || messages[0].State != history.StateExpired {
+		t.Fatalf("messages = %#v, want locally persisted expired state", messages)
+	}
+	if len(node.outboxAcked) != 0 {
+		t.Fatalf("failed acknowledgement recorded as successful: %v", node.outboxAcked)
+	}
+
+	node.outboxAckError = nil
+	if _, err := senderService.Sync(context.Background(), 1); err != nil {
+		t.Fatalf("retry Sync() error = %v", err)
+	}
+	if len(node.outboxAcked) != 1 || hex.EncodeToString(node.outboxAcked[0][:]) != outgoing.ID {
+		t.Fatalf("outbox acknowledgements = %v", node.outboxAcked)
 	}
 }
 

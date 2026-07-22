@@ -83,6 +83,7 @@ bool LocalApiService::begin(bool radio_ready) {
     server_.on("/v1/pull", HTTP_GET, [this]() { handle_pull(); });
     server_.on("/v1/pull/ack", HTTP_POST, [this]() { handle_pull_ack(); });
     server_.on("/v1/outbox", HTTP_GET, [this]() { handle_outbox(); });
+    server_.on("/v1/outbox/ack", HTTP_POST, [this]() { handle_outbox_ack(); });
     server_.on("/v1/delivery/confirm", HTTP_POST, [this]() {
         handle_delivery_confirm();
     });
@@ -365,6 +366,35 @@ void LocalApiService::handle_delivery_confirm() {
         return;
     }
     switch (state_.confirm_delivery(token, message_id)) {
+    case RemoveResult::Removed:
+        server_.send(204);
+        return;
+    case RemoveResult::NotFound:
+        send_error(404, "message_not_found");
+        return;
+    case RemoveResult::Unauthorized:
+        send_error(401, "unauthorized");
+        return;
+    case RemoveResult::StorageError:
+        send_error(500, "storage_error");
+        return;
+    }
+}
+
+void LocalApiService::handle_outbox_ack() {
+    SessionToken token{};
+    if (!authorization_token(token) || !state_.authorized(token)) {
+        send_error(401, "unauthorized");
+        return;
+    }
+    MessageId message_id{};
+    if (!server_.hasArg("message_id") ||
+        !decode_hex(
+            server_.arg("message_id"), message_id.data(), message_id.size())) {
+        send_error(422, "invalid_outbox_acknowledgement");
+        return;
+    }
+    switch (state_.acknowledge_outbox(token, message_id)) {
     case RemoveResult::Removed:
         server_.send(204);
         return;

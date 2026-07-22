@@ -288,6 +288,16 @@ func (c *Client) ConfirmDelivery(ctx context.Context, messageID protocol.Message
 	return c.postAuthorizedNoContent(ctx, "/v1/delivery/confirm", form)
 }
 
+// AcknowledgeOutbox removes an expired ciphertext only after its terminal
+// state has been reconciled into the client's persistent history.
+func (c *Client) AcknowledgeOutbox(ctx context.Context, messageID protocol.MessageID) error {
+	if emptyMessageID(messageID) {
+		return fmt.Errorf("message ID cannot be empty")
+	}
+	form := url.Values{"message_id": {hex.EncodeToString(messageID[:])}}
+	return c.postAuthorizedNoContent(ctx, "/v1/outbox/ack", form)
+}
+
 func (c *Client) postAuthorizedNoContent(ctx context.Context, path string, form url.Values) error {
 	request, err := http.NewRequestWithContext(
 		ctx,

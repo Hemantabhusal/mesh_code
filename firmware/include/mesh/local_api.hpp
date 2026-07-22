@@ -40,6 +40,7 @@ class LocalApiService {
     void handle_pull();
     void handle_pull_ack();
     void handle_outbox();
+    void handle_outbox_ack();
     void handle_delivery_confirm();
     void handle_not_found();
 

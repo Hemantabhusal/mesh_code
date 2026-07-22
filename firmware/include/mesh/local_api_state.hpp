@@ -116,6 +116,9 @@ class LocalApiState {
     RemoveResult confirm_delivery(
         const SessionToken& token,
         const MessageId& message_id);
+    RemoveResult acknowledge_outbox(
+        const SessionToken& token,
+        const MessageId& message_id);
     std::size_t outbox_statuses(
         const SessionToken& token,
         OutboxStatus* statuses,

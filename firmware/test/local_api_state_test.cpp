@@ -163,6 +163,36 @@ int main() {
 
     {
         MemoryPersistence persistence;
+        LocalApiState state(1, &persistence);
+        assert(state.begin());
+        assert(state.register_client(kUserA, kTokenA));
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        auto fields = PacketFields{};
+        fields.type = mesh::protocol::PacketType::DeliveryAcknowledgement;
+        const auto length = make_packet(fields, packet, 0x43);
+        assert(state.submit(kTokenA, packet.data(), length) == SubmitResult::Accepted);
+        mesh::local_api::MessageId message_id{};
+        std::copy(packet.begin() + 10, packet.begin() + 26, message_id.begin());
+        for (std::uint8_t attempt = 0;
+             attempt < mesh::local_api::kMaximumDeliveryAttempts;
+             ++attempt) {
+            assert(state.record_outbound_attempt(
+                mesh::protocol::PacketType::DeliveryAcknowledgement,
+                message_id,
+                static_cast<std::uint32_t>(attempt) * 30000U,
+                false,
+                0));
+        }
+        assert(state.queued_count() == 0);
+
+        LocalApiState restored(1, &persistence);
+        assert(restored.begin());
+        assert(restored.queued_count() == 0);
+    }
+
+    {
+        MemoryPersistence persistence;
         LocalApiState destination(4, &persistence);
         assert(destination.begin());
         assert(destination.register_client(kUserB, kTokenB));
@@ -310,6 +340,25 @@ int main() {
         assert(restored.register_client(kUserA, kTokenA));
         assert(restored.outbox_statuses(kTokenA, &status, 1) == 1);
         assert(status.state == TransportState::Expired);
+        SessionToken unknown{};
+        unknown.bytes[0] = 0xff;
+        assert(restored.acknowledge_outbox(unknown, message_id) ==
+               RemoveResult::Unauthorized);
+        assert(restored.register_client(kUserB, kTokenB));
+        assert(restored.acknowledge_outbox(kTokenB, message_id) ==
+               RemoveResult::NotFound);
+        persistence.save_error = true;
+        assert(restored.acknowledge_outbox(kTokenA, message_id) ==
+               RemoveResult::StorageError);
+        assert(restored.queued_count() == 1);
+        persistence.save_error = false;
+        assert(restored.acknowledge_outbox(kTokenA, message_id) ==
+               RemoveResult::Removed);
+        assert(restored.queued_count() == 0);
+
+        LocalApiState cleaned(1, &persistence);
+        assert(cleaned.begin());
+        assert(cleaned.queued_count() == 0);
     }
 
     {

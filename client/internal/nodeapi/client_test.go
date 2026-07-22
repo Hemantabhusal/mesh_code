@@ -204,7 +204,7 @@ func TestClientReadsAuthenticatedOutboxStatuses(t *testing.T) {
 	}
 }
 
-func TestClientAcknowledgesPulledPacketAndConfirmsDelivery(t *testing.T) {
+func TestClientAcknowledgesPulledPacketAndTerminalOutboxStates(t *testing.T) {
 	const token = "000102030405060708090a0b0c0d0e0f"
 	header := protocol.Header{
 		Version:    protocol.Version2,
@@ -213,7 +213,7 @@ func TestClientAcknowledgesPulledPacketAndConfirmsDelivery(t *testing.T) {
 		SourceNode: 1,
 		MessageID:  protocol.MessageID{0x42},
 	}
-	requests := make(chan string, 2)
+	requests := make(chan string, 3)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
 		case "/v1/register":
@@ -240,6 +240,16 @@ func TestClientAcknowledgesPulledPacketAndConfirmsDelivery(t *testing.T) {
 			}
 			requests <- request.URL.Path
 			writer.WriteHeader(http.StatusNoContent)
+		case "/v1/outbox/ack":
+			if err := request.ParseForm(); err != nil {
+				t.Fatalf("ParseForm() error = %v", err)
+			}
+			if request.Header.Get("Authorization") != "Bearer "+token ||
+				request.Form.Get("message_id") != "42000000000000000000000000000000" {
+				t.Fatalf("outbox ACK form = %#v", request.Form)
+			}
+			requests <- request.URL.Path
+			writer.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(writer, request)
 		}
@@ -259,9 +269,12 @@ func TestClientAcknowledgesPulledPacketAndConfirmsDelivery(t *testing.T) {
 	if err := client.ConfirmDelivery(context.Background(), header.MessageID); err != nil {
 		t.Fatalf("ConfirmDelivery() error = %v", err)
 	}
+	if err := client.AcknowledgeOutbox(context.Background(), header.MessageID); err != nil {
+		t.Fatalf("AcknowledgeOutbox() error = %v", err)
+	}
 	close(requests)
-	if len(requests) != 2 {
-		t.Fatalf("request count = %d, want 2", len(requests))
+	if len(requests) != 3 {
+		t.Fatalf("request count = %d, want 3", len(requests))
 	}
 }
 

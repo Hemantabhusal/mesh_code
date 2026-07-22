@@ -315,6 +315,13 @@ bool LocalApiState::record_outbound_attempt(
             header.type != type || header.message_id != message_id) {
             continue;
         }
+        // DELIVERY_ACK is transport-only and has no user-visible outbox row.
+        // Once its retry budget is exhausted, remove it instead of retaining
+        // an unreachable terminal record in the bounded queue.
+        if (header.type == protocol::PacketType::DeliveryAcknowledgement &&
+            outbound_[index].attempts + 1 >= kMaximumDeliveryAttempts) {
+            return remove_outbound(index);
+        }
         const auto previous = outbound_[index];
         ++outbound_[index].attempts;
         if (outbound_[index].attempts >= kMaximumDeliveryAttempts) {
@@ -410,6 +417,30 @@ RemoveResult LocalApiState::confirm_delivery(
             header.message_id == message_id &&
             header.sender_hash == client->user_hash &&
             outbound_[index].state == TransportState::WaitingAcknowledgement) {
+            return remove_outbound(index) ? RemoveResult::Removed
+                                          : RemoveResult::StorageError;
+        }
+    }
+    return RemoveResult::NotFound;
+}
+
+RemoveResult LocalApiState::acknowledge_outbox(
+    const SessionToken& token,
+    const MessageId& message_id) {
+    const auto* client = find_client(token);
+    if (client == nullptr) {
+        return RemoveResult::Unauthorized;
+    }
+    for (std::size_t index = 0; index < outbound_count_; ++index) {
+        protocol::Header header{};
+        if (!decode_complete_packet(
+                outbound_[index].bytes.data(), outbound_[index].length, header)) {
+            return RemoveResult::StorageError;
+        }
+        if (header.type == protocol::PacketType::Data &&
+            header.message_id == message_id &&
+            header.sender_hash == client->user_hash &&
+            outbound_[index].state == TransportState::Expired) {
             return remove_outbound(index) ? RemoveResult::Removed
                                           : RemoveResult::StorageError;
         }

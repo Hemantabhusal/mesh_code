@@ -39,12 +39,13 @@ A-to-Z messages and one reverse message were received and decrypted, the
 message-size and recipient checks passed, serial output remained metadata-only,
 and reset cleared the volatile inbox as designed.
 
-Phase 3 is implemented and host/build verified, but its physical acceptance is
-pending. A successful Phase 3 submission becomes `queued_on_node` only after
-the local node reports durable LittleFS acceptance. That still does not mean
-recipient delivery: the GUI shows `delivered` only after verifying the
-recipient client's authenticated acknowledgement. Relay forwarding and route
-repair remain later-phase work.
+Phase 3 passed physical acceptance on Nodes A and Z. A successful submission
+becomes `queued_on_node` only after the local node reports durable LittleFS
+acceptance. That still does not mean recipient delivery: the GUI shows
+`delivered` only after verifying the recipient client's authenticated
+acknowledgement. Physical checks covered destination-mailbox restart recovery,
+sender retry after restart, bounded expiry and terminal queue cleanup. Relay
+forwarding and route repair remain later-phase work.
 
 ## Requirements
 
@@ -189,6 +190,7 @@ POST /v1/send
 GET  /v1/pull
 POST /v1/pull/ack
 GET  /v1/outbox
+POST /v1/outbox/ack
 POST /v1/delivery/confirm
 ```
 
@@ -197,8 +199,12 @@ bounded LittleFS snapshot. The node retries without a connected client and the
 destination stores received ciphertext durably. `GET /v1/pull` returns up to
 four packets without removing them; the authenticated client removes each one
 through `/v1/pull/ack` after processing it. `/v1/outbox` synchronizes transport
-states after reconnect, while `/v1/delivery/confirm` removes the original DATA
-record only after the sender client verifies the HPKE-protected DELIVERY_ACK.
+states after reconnect. After persisting an `expired` state locally, the client
+uses `/v1/outbox/ack` to remove that terminal ciphertext so it cannot occupy a
+bounded queue slot forever. A transport-only DELIVERY_ACK removes itself after
+its final unsuccessful retry because it has no user-visible outbox state.
+`/v1/delivery/confirm` removes the original DATA record only after the sender
+client verifies the HPKE-protected DELIVERY_ACK.
 
 Durable acceptance is local custody, not final delivery. A packet can still
 expire after bounded retries or be rejected when a queue is full.

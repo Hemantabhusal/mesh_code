@@ -402,7 +402,7 @@ Phase 2 is complete when direct encrypted messaging works repeatedly between two
 
 ## 6. Phase 3 - Mailbox, ACK, And Offline Queue
 
-**Status:** Software implementation complete on 2026-07-22; physical acceptance pending.
+**Status:** Complete on 2026-07-22 after A/Z physical acceptance.
 
 The implemented design uses a bounded, versioned LittleFS snapshot rather than
 one file per message. Retry deadlines are monotonic within a boot; after a
@@ -435,7 +435,8 @@ Add a persistent sender-node delivery queue, destination mailbox behavior, authe
 - store destination mailbox packets by recipient_user_hash
 - enforce total queue, per-user mailbox, retry, and expiry limits
 - reject new packets with queue_full instead of silently dropping them
-- remove acknowledged or expired records safely
+- retain expired DATA status until the authenticated sender client persists it, then remove the ciphertext safely
+- remove an undeliverable transport-only DELIVERY_ACK after its final retry
 ```
 
 ### 6.4 Go Client History And Status Tasks
@@ -460,6 +461,7 @@ Add a persistent sender-node delivery queue, destination mailbox behavior, authe
 - allow the sender node to match the acknowledgement to its queued message_id
 - retain acknowledgement status until the sender client reconnects
 - prevent ACK packets from triggering ACK packets
+- acknowledge observed terminal outbox states so expired records cannot consume queue capacity forever
 ```
 
 ### 6.6 Offline Test Flow
@@ -492,6 +494,14 @@ Add a persistent sender-node delivery queue, destination mailbox behavior, authe
 ### 6.8 Phase 3 Exit Condition
 
 Phase 3 is complete when the sender node can restore and retry queued ciphertext without a connected client, the destination mailbox survives a restart, and final delivery is accepted only after authenticated DELIVERY_ACK.
+
+Physical A/Z acceptance met this condition. `P3-RESTART-01` survived a hard
+reset of destination Node Z before client pull. `P3-RETRY-AFTER-RESTART`
+resumed under the same message ID after sender Node A rebooted and subsequently
+reached `Delivered` through an authenticated DELIVERY_ACK. A deliberately
+offline run reached `Expired` after eight attempts; after the client persisted
+that state, authenticated `/v1/outbox/ack` removed the ciphertext and both
+nodes finished with persistent queue and inbox depths of zero.
 
 ---
 
