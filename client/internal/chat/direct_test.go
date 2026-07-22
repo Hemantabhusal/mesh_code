@@ -9,16 +9,25 @@ import (
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
 	"github.com/Hemantabhusal/mesh_code/client/internal/history"
+	"github.com/Hemantabhusal/mesh_code/client/internal/message"
+	"github.com/Hemantabhusal/mesh_code/client/internal/nodeapi"
 	"github.com/Hemantabhusal/mesh_code/client/internal/protocol"
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
 )
 
 type fakePacketNode struct {
-	sent        [][]byte
-	pullBatches [][][]byte
-	sendError   error
-	pullError   error
-	pullCalls   int
+	sent         [][]byte
+	pullBatches  [][][]byte
+	sendError    error
+	pullError    error
+	pullCalls    int
+	outbox       []nodeapi.OutboxStatus
+	acknowledged []protocol.Header
+	confirmed    []protocol.MessageID
+	operations   []string
+	ackError     error
+	confirmError error
+	outboxError  error
 }
 
 func (f *fakePacketNode) Send(_ context.Context, packet []byte) error {
@@ -26,6 +35,7 @@ func (f *fakePacketNode) Send(_ context.Context, packet []byte) error {
 		return f.sendError
 	}
 	f.sent = append(f.sent, append([]byte(nil), packet...))
+	f.operations = append(f.operations, "send")
 	return nil
 }
 
@@ -40,6 +50,31 @@ func (f *fakePacketNode) Pull(context.Context) ([][]byte, error) {
 	packets := f.pullBatches[0]
 	f.pullBatches = f.pullBatches[1:]
 	return packets, nil
+}
+
+func (f *fakePacketNode) Outbox(context.Context) ([]nodeapi.OutboxStatus, error) {
+	if f.outboxError != nil {
+		return nil, f.outboxError
+	}
+	return append([]nodeapi.OutboxStatus(nil), f.outbox...), nil
+}
+
+func (f *fakePacketNode) AcknowledgePulled(_ context.Context, header protocol.Header) error {
+	if f.ackError != nil {
+		return f.ackError
+	}
+	f.acknowledged = append(f.acknowledged, header)
+	f.operations = append(f.operations, "ack-pull")
+	return nil
+}
+
+func (f *fakePacketNode) ConfirmDelivery(_ context.Context, messageID protocol.MessageID) error {
+	if f.confirmError != nil {
+		return f.confirmError
+	}
+	f.confirmed = append(f.confirmed, messageID)
+	f.operations = append(f.operations, "confirm")
+	return nil
 }
 
 func TestDirectServiceEncryptedRoundTripAndReplayRejection(t *testing.T) {
@@ -86,7 +121,7 @@ func TestDirectServiceEncryptedRoundTripAndReplayRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sync() error = %v", err)
 	}
-	if result != (SyncResult{Received: 1}) {
+	if result != (SyncResult{Received: 1, AcknowledgementsSent: 1}) {
 		t.Fatalf("Sync() result = %#v", result)
 	}
 
@@ -105,8 +140,200 @@ func TestDirectServiceEncryptedRoundTripAndReplayRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replay Sync() error = %v", err)
 	}
-	if result != (SyncResult{Duplicates: 1}) {
+	if result != (SyncResult{Duplicates: 1, AcknowledgementsSent: 1}) {
 		t.Fatalf("replay Sync() result = %#v", result)
+	}
+	if len(node.sent) != 3 {
+		t.Fatalf("duplicate DATA did not resend DELIVERY_ACK: sent=%d", len(node.sent))
+	}
+}
+
+func TestDirectServiceCreatesAndVerifiesAuthenticatedDeliveryAck(t *testing.T) {
+	sender, recipient, senderService, recipientService, senderHistory, recipientHistory, node := newDirectPair(t)
+	defer senderHistory.Close()
+	defer recipientHistory.Close()
+
+	outgoing, err := senderService.Send(
+		context.Background(),
+		1,
+		Contact{Card: contact.NewCard(recipient), Name: "Recipient"},
+		"durable hello",
+	)
+	if err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	dataPacket := append([]byte(nil), node.sent[0]...)
+	node.operations = nil
+	node.pullBatches = [][][]byte{{dataPacket}, nil}
+
+	result, err := recipientService.Sync(context.Background(), 4)
+	if err != nil {
+		t.Fatalf("recipient Sync() error = %v", err)
+	}
+	if result != (SyncResult{Received: 1, AcknowledgementsSent: 1}) {
+		t.Fatalf("recipient result = %#v", result)
+	}
+	if len(node.sent) != 2 || len(node.acknowledged) != 1 {
+		t.Fatalf("sent=%d acknowledged=%d", len(node.sent), len(node.acknowledged))
+	}
+	if strings.Join(node.operations, ",") != "send,ack-pull" {
+		t.Fatalf("recipient operations = %v", node.operations)
+	}
+
+	ackPacket, err := protocol.UnmarshalPacket(node.sent[1])
+	if err != nil {
+		t.Fatalf("decode DELIVERY_ACK: %v", err)
+	}
+	data, err := protocol.UnmarshalPacket(dataPacket)
+	if err != nil {
+		t.Fatalf("decode DATA: %v", err)
+	}
+	if ackPacket.Header.Type != protocol.PacketTypeDeliveryAck ||
+		ackPacket.Header.MessageID != data.Header.MessageID ||
+		ackPacket.Header.SourceNode != 4 || ackPacket.Header.DestinationNode != 1 {
+		t.Fatalf("DELIVERY_ACK header = %#v", ackPacket.Header)
+	}
+	info, err := ackPacket.Header.EncryptionContext()
+	if err != nil {
+		t.Fatalf("ACK EncryptionContext() error = %v", err)
+	}
+	aad, err := ackPacket.Header.AssociatedData(len(ackPacket.Payload))
+	if err != nil {
+		t.Fatalf("ACK AssociatedData() error = %v", err)
+	}
+	plaintext, err := security.Open(
+		sender,
+		recipient.PublicKeyBytes(),
+		info,
+		aad,
+		ackPacket.Payload,
+	)
+	if err != nil {
+		t.Fatalf("open DELIVERY_ACK: %v", err)
+	}
+	ackEnvelope, err := message.DecodeDeliveryAck(plaintext)
+	if err != nil || ackEnvelope.MessageID != data.Header.MessageID {
+		t.Fatalf("delivery ACK envelope = %#v, %v", ackEnvelope, err)
+	}
+
+	node.operations = nil
+	node.pullBatches = [][][]byte{{node.sent[1]}, nil}
+	result, err = senderService.Sync(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("sender Sync() error = %v", err)
+	}
+	if result != (SyncResult{DeliveriesConfirmed: 1}) {
+		t.Fatalf("sender result = %#v", result)
+	}
+	if len(node.confirmed) != 1 || node.confirmed[0] != data.Header.MessageID {
+		t.Fatalf("confirmed = %#v", node.confirmed)
+	}
+	if strings.Join(node.operations, ",") != "confirm,ack-pull" {
+		t.Fatalf("sender operations = %v", node.operations)
+	}
+	messages, err := senderHistory.Messages(contact.NewCard(recipient).UserHash)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 1 || messages[0].ID != outgoing.ID ||
+		messages[0].State != history.StateDelivered {
+		t.Fatalf("sender messages = %#v", messages)
+	}
+}
+
+func TestDirectServiceDoesNotRemoveDataBeforeAckIsDurable(t *testing.T) {
+	_, recipient, senderService, recipientService, senderHistory, recipientHistory, node := newDirectPair(t)
+	defer senderHistory.Close()
+	defer recipientHistory.Close()
+
+	if _, err := senderService.Send(
+		context.Background(),
+		1,
+		Contact{Card: contact.NewCard(recipient), Name: "Recipient"},
+		"retry acknowledgement",
+	); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	dataPacket := append([]byte(nil), node.sent[0]...)
+	node.operations = nil
+	node.sendError = errors.New("durable ACK queue unavailable")
+	node.pullBatches = [][][]byte{{dataPacket}}
+
+	if _, err := recipientService.Sync(context.Background(), 4); err == nil {
+		t.Fatal("Sync() succeeded despite DELIVERY_ACK submission failure")
+	}
+	if len(node.acknowledged) != 0 || len(node.operations) != 0 {
+		t.Fatalf("mailbox removed before durable ACK: acknowledged=%d operations=%v", len(node.acknowledged), node.operations)
+	}
+}
+
+func TestDirectServiceRejectsForgedDeliveryAck(t *testing.T) {
+	_, recipient, senderService, recipientService, senderHistory, recipientHistory, node := newDirectPair(t)
+	defer senderHistory.Close()
+	defer recipientHistory.Close()
+
+	outgoing, err := senderService.Send(
+		context.Background(),
+		1,
+		Contact{Card: contact.NewCard(recipient), Name: "Recipient"},
+		"do not forge",
+	)
+	if err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	data := append([]byte(nil), node.sent[0]...)
+	node.pullBatches = [][][]byte{{data}, nil}
+	if _, err := recipientService.Sync(context.Background(), 4); err != nil {
+		t.Fatalf("recipient Sync() error = %v", err)
+	}
+	forged := append([]byte(nil), node.sent[1]...)
+	forged[len(forged)-1] ^= 0xff
+	node.confirmed = nil
+	node.pullBatches = [][][]byte{{forged}, nil}
+
+	result, err := senderService.Sync(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("sender Sync() error = %v", err)
+	}
+	if result.Rejected != 1 || len(node.confirmed) != 0 {
+		t.Fatalf("result=%#v confirmed=%v", result, node.confirmed)
+	}
+	messages, err := senderHistory.Messages(outgoing.PeerHash)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 1 || messages[0].State == history.StateDelivered {
+		t.Fatalf("forged ACK changed history: %#v", messages)
+	}
+}
+
+func TestDirectServiceReconcilesOutboxState(t *testing.T) {
+	_, recipient, senderService, _, senderHistory, recipientHistory, node := newDirectPair(t)
+	defer senderHistory.Close()
+	defer recipientHistory.Close()
+
+	outgoing, err := senderService.Send(
+		context.Background(),
+		1,
+		Contact{Card: contact.NewCard(recipient), Name: "Recipient"},
+		"status sync",
+	)
+	if err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	node.outbox = []nodeapi.OutboxStatus{{
+		MessageID: outgoing.ID,
+		State:     nodeapi.TransportWaitingAck,
+	}}
+	if _, err := senderService.Sync(context.Background(), 1); err != nil {
+		t.Fatalf("Sync() error = %v", err)
+	}
+	messages, err := senderHistory.Messages(outgoing.PeerHash)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 1 || messages[0].State != history.StateWaitingAck {
+		t.Fatalf("messages = %#v", messages)
 	}
 }
 
@@ -151,7 +378,7 @@ func TestDirectServiceProcessesValidPacketsAfterRejectedPacket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sync() error = %v", err)
 	}
-	if result != (SyncResult{Received: 1, Rejected: 1}) {
+	if result != (SyncResult{Received: 1, Rejected: 1, AcknowledgementsSent: 1}) {
 		t.Fatalf("Sync() result = %#v", result)
 	}
 }

@@ -5,10 +5,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
 	"github.com/Hemantabhusal/mesh_code/client/internal/history"
 	"github.com/Hemantabhusal/mesh_code/client/internal/message"
+	"github.com/Hemantabhusal/mesh_code/client/internal/nodeapi"
 	"github.com/Hemantabhusal/mesh_code/client/internal/protocol"
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
 )
@@ -19,12 +21,17 @@ const maximumSyncBatches = 8
 type PacketNode interface {
 	Send(context.Context, []byte) error
 	Pull(context.Context) ([][]byte, error)
+	Outbox(context.Context) ([]nodeapi.OutboxStatus, error)
+	AcknowledgePulled(context.Context, protocol.Header) error
+	ConfirmDelivery(context.Context, protocol.MessageID) error
 }
 
 type SyncResult struct {
-	Received   int
-	Duplicates int
-	Rejected   int
+	Received             int
+	Duplicates           int
+	Rejected             int
+	AcknowledgementsSent int
+	DeliveriesConfirmed  int
 }
 
 // DirectService owns endpoint packet construction and decryption. Firmware
@@ -114,6 +121,9 @@ func (s *DirectService) Sync(ctx context.Context, localNode uint16) (SyncResult,
 	}
 
 	var result SyncResult
+	if err := s.reconcileOutbox(ctx); err != nil {
+		return result, err
+	}
 	for batch := 0; batch < maximumSyncBatches; batch++ {
 		packets, err := s.node.Pull(ctx)
 		if err != nil {
@@ -123,20 +133,57 @@ func (s *DirectService) Sync(ctx context.Context, localNode uint16) (SyncResult,
 			return result, nil
 		}
 		for _, encoded := range packets {
-			inserted, rejected, err := s.openIncoming(localNode, encoded)
+			processed, err := s.processIncoming(ctx, localNode, encoded)
 			if err != nil {
 				return result, err
 			}
-			if rejected {
+			if processed.rejected {
 				result.Rejected++
-			} else if inserted {
+			} else if processed.deliveryConfirmed {
+				result.DeliveriesConfirmed++
+			} else if processed.inserted {
 				result.Received++
 			} else {
 				result.Duplicates++
 			}
+			if processed.acknowledgementSent {
+				result.AcknowledgementsSent++
+			}
 		}
 	}
 	return result, fmt.Errorf("node returned more than %d non-empty pull batches", maximumSyncBatches)
+}
+
+func (s *DirectService) reconcileOutbox(ctx context.Context) error {
+	statuses, err := s.node.Outbox(ctx)
+	if err != nil {
+		return fmt.Errorf("synchronize node outbox: %w", err)
+	}
+	for _, status := range statuses {
+		next, ok := historyState(status.State)
+		if !ok {
+			return fmt.Errorf("synchronize node outbox: unsupported transport state %q", status.State)
+		}
+		if _, err := s.history.ReconcileOutgoingState(status.MessageID, next); err != nil {
+			return fmt.Errorf("synchronize outgoing message %s: %w", status.MessageID, err)
+		}
+	}
+	return nil
+}
+
+func historyState(state nodeapi.TransportState) (history.State, bool) {
+	switch state {
+	case nodeapi.TransportQueued:
+		return history.StateQueuedOnNode, true
+	case nodeapi.TransportTransmitting:
+		return history.StateTransmitting, true
+	case nodeapi.TransportWaitingAck:
+		return history.StateWaitingAck, true
+	case nodeapi.TransportExpired:
+		return history.StateExpired, true
+	default:
+		return "", false
+	}
 }
 
 func (s *DirectService) sealOutgoing(
@@ -190,32 +237,40 @@ func (s *DirectService) sealOutgoing(
 	return (protocol.Packet{Header: header, Payload: sealed}).MarshalBinary()
 }
 
-func (s *DirectService) openIncoming(
+type incomingResult struct {
+	inserted            bool
+	rejected            bool
+	acknowledgementSent bool
+	deliveryConfirmed   bool
+}
+
+func (s *DirectService) processIncoming(
+	ctx context.Context,
 	localNode uint16,
 	encoded []byte,
-) (inserted bool, rejected bool, err error) {
+) (incomingResult, error) {
 	packet, err := protocol.UnmarshalPacket(encoded)
 	if err != nil || !s.validIncomingHeader(localNode, packet.Header) {
-		return false, true, nil
+		return incomingResult{rejected: true}, nil
 	}
 	card, err := s.findContact(packet.Header.SenderHash)
 	if err != nil {
-		return false, false, err
+		return incomingResult{}, err
 	}
 	if card == nil {
-		return false, true, nil
+		return incomingResult{rejected: true}, nil
 	}
 	publicKey, err := card.PublicKeyBytes()
 	if err != nil {
-		return false, true, nil
+		return incomingResult{rejected: true}, nil
 	}
 	cryptoContext, err := packet.Header.EncryptionContext()
 	if err != nil {
-		return false, true, nil
+		return incomingResult{rejected: true}, nil
 	}
 	associatedData, err := packet.Header.AssociatedData(len(packet.Payload))
 	if err != nil {
-		return false, true, nil
+		return incomingResult{rejected: true}, nil
 	}
 	plaintext, err := security.Open(
 		s.identity,
@@ -225,29 +280,151 @@ func (s *DirectService) openIncoming(
 		packet.Payload,
 	)
 	if err != nil {
-		return false, true, nil
-	}
-	envelope, err := message.DecodeText(plaintext)
-	if err != nil {
-		return false, true, nil
+		return incomingResult{rejected: true}, nil
 	}
 
+	switch packet.Header.Type {
+	case protocol.PacketTypeData:
+		return s.processData(ctx, localNode, packet, *card, plaintext)
+	case protocol.PacketTypeDeliveryAck:
+		return s.processDeliveryAck(ctx, packet, *card, plaintext)
+	default:
+		return incomingResult{rejected: true}, nil
+	}
+}
+
+func (s *DirectService) processData(
+	ctx context.Context,
+	localNode uint16,
+	packet protocol.Packet,
+	card contact.Card,
+	plaintext []byte,
+) (incomingResult, error) {
+	envelope, err := message.DecodeText(plaintext)
+	if err != nil {
+		return incomingResult{rejected: true}, nil
+	}
 	messageID := hex.EncodeToString(packet.Header.MessageID[:])
 	senderHash := hex.EncodeToString(packet.Header.SenderHash[:])
-	_, inserted, err = s.history.AddIncoming(
+	_, inserted, err := s.history.AddIncoming(
 		senderHash,
 		messageID,
 		envelope.Body,
 		envelope.SentAt,
 	)
 	if err != nil {
-		return false, false, fmt.Errorf("store incoming message: %w", err)
+		return incomingResult{}, fmt.Errorf("store incoming message: %w", err)
 	}
-	return inserted, false, nil
+	acknowledgement, err := s.sealDeliveryAck(localNode, card, packet.Header.MessageID)
+	if err != nil {
+		return incomingResult{}, fmt.Errorf("create delivery acknowledgement: %w", err)
+	}
+	if err := s.node.Send(ctx, acknowledgement); err != nil {
+		return incomingResult{}, fmt.Errorf("submit delivery acknowledgement: %w", err)
+	}
+	if err := s.node.AcknowledgePulled(ctx, packet.Header); err != nil {
+		return incomingResult{}, fmt.Errorf("remove acknowledged inbox message: %w", err)
+	}
+	return incomingResult{inserted: inserted, acknowledgementSent: true}, nil
+}
+
+func (s *DirectService) processDeliveryAck(
+	ctx context.Context,
+	packet protocol.Packet,
+	card contact.Card,
+	plaintext []byte,
+) (incomingResult, error) {
+	envelope, err := message.DecodeDeliveryAck(plaintext)
+	if err != nil || envelope.MessageID != packet.Header.MessageID {
+		return incomingResult{rejected: true}, nil
+	}
+	messageID := hex.EncodeToString(envelope.MessageID[:])
+	found, err := s.outgoingBelongsTo(messageID, card.UserHash)
+	if err != nil {
+		return incomingResult{}, err
+	}
+	if !found {
+		return incomingResult{rejected: true}, nil
+	}
+	if _, err := s.history.ReconcileOutgoingState(messageID, history.StateDelivered); err != nil {
+		return incomingResult{}, fmt.Errorf("mark outgoing message delivered: %w", err)
+	}
+	if err := s.node.ConfirmDelivery(ctx, envelope.MessageID); err != nil {
+		return incomingResult{}, fmt.Errorf("confirm node delivery cleanup: %w", err)
+	}
+	if err := s.node.AcknowledgePulled(ctx, packet.Header); err != nil {
+		return incomingResult{}, fmt.Errorf("remove delivery acknowledgement: %w", err)
+	}
+	return incomingResult{deliveryConfirmed: true}, nil
+}
+
+func (s *DirectService) sealDeliveryAck(
+	localNode uint16,
+	card contact.Card,
+	messageID protocol.MessageID,
+) ([]byte, error) {
+	recipientHash, err := card.Hash()
+	if err != nil {
+		return nil, err
+	}
+	recipientPublicKey, err := card.PublicKeyBytes()
+	if err != nil {
+		return nil, err
+	}
+	inner, err := message.EncodeDeliveryAck(time.Now().UTC().Truncate(time.Millisecond), messageID)
+	if err != nil {
+		return nil, err
+	}
+	senderHash := s.identity.UserHash()
+	header := protocol.Header{
+		Version:         protocol.Version2,
+		Type:            protocol.PacketTypeDeliveryAck,
+		TTL:             1,
+		SourceNode:      localNode,
+		DestinationNode: s.peerNode,
+		NextHopNode:     s.peerNode,
+		MessageID:       messageID,
+		SenderHash:      protocol.SenderHash(senderHash),
+		RecipientHash:   protocol.RecipientHash(recipientHash),
+	}
+	sealedLength := len(inner) + security.SealedOverhead
+	cryptoContext, err := header.EncryptionContext()
+	if err != nil {
+		return nil, err
+	}
+	associatedData, err := header.AssociatedData(sealedLength)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := security.Seal(
+		s.identity,
+		recipientPublicKey,
+		cryptoContext,
+		associatedData,
+		inner,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return (protocol.Packet{Header: header, Payload: sealed}).MarshalBinary()
+}
+
+func (s *DirectService) outgoingBelongsTo(messageID, peerHash string) (bool, error) {
+	messages, err := s.history.Messages(peerHash)
+	if err != nil {
+		return false, fmt.Errorf("load outgoing message: %w", err)
+	}
+	for _, stored := range messages {
+		if stored.Direction == history.DirectionOutgoing && stored.ID == messageID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *DirectService) validIncomingHeader(localNode uint16, header protocol.Header) bool {
-	if header.Type != protocol.PacketTypeData || header.Flags != 0 || header.TTL != 1 ||
+	if (header.Type != protocol.PacketTypeData && header.Type != protocol.PacketTypeDeliveryAck) ||
+		header.Flags != 0 || header.TTL != 1 ||
 		header.SourceNode != s.peerNode || header.DestinationNode != localNode ||
 		header.NextHopNode != localNode {
 		return false

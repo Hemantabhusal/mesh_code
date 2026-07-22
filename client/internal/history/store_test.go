@@ -193,6 +193,31 @@ func TestOutgoingStateRejectsInvalidTransition(t *testing.T) {
 	}
 }
 
+func TestReconcileOutgoingStateRecoversAfterClientDisconnect(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer store.Close()
+
+	message, err := store.AddOutgoing("0011223344556677", "hello")
+	if err != nil {
+		t.Fatalf("AddOutgoing() error = %v", err)
+	}
+	updated, err := store.ReconcileOutgoingState(message.ID, StateWaitingAck)
+	if err != nil || !updated {
+		t.Fatalf("ReconcileOutgoingState() = %v, %v; want true, nil", updated, err)
+	}
+	updated, err = store.ReconcileOutgoingState(message.ID, StateWaitingAck)
+	if err != nil || updated {
+		t.Fatalf("idempotent reconcile = %v, %v; want false, nil", updated, err)
+	}
+	updated, err = store.ReconcileOutgoingState(strings.Repeat("f", 32), StateExpired)
+	if err != nil || updated {
+		t.Fatalf("missing reconcile = %v, %v; want false, nil", updated, err)
+	}
+}
+
 func TestAddIncomingRejectsReplayBySenderAndMessageID(t *testing.T) {
 	store, err := Open(t.TempDir())
 	if err != nil {

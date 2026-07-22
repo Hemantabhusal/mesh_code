@@ -186,6 +186,50 @@ func (s *Store) UpdateOutgoingState(id string, expected, next State) error {
 	return nil
 }
 
+// ReconcileOutgoingState advances a local row from node transport evidence.
+// Missing rows and repeated/stale statuses are harmless during reconnect sync.
+func (s *Store) ReconcileOutgoingState(id string, next State) (bool, error) {
+	if err := validateMessageID(id); err != nil {
+		return false, err
+	}
+	if !validState(next) || next == StateReceived {
+		return false, fmt.Errorf("invalid outgoing reconciliation state %q", next)
+	}
+
+	var current State
+	err := s.database.QueryRow(
+		`SELECT state FROM messages WHERE id = ? AND direction = ?`,
+		strings.ToLower(id),
+		DirectionOutgoing,
+	).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load outgoing message state: %w", err)
+	}
+	if current == next || terminalOutgoingState(current) ||
+		!validReconciledTransition(current, next) {
+		return false, nil
+	}
+
+	result, err := s.database.Exec(
+		`UPDATE messages SET state = ? WHERE id = ? AND direction = ? AND state = ?`,
+		next,
+		strings.ToLower(id),
+		DirectionOutgoing,
+		current,
+	)
+	if err != nil {
+		return false, fmt.Errorf("reconcile outgoing message state: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("read reconciled message count: %w", err)
+	}
+	return updated == 1, nil
+}
+
 // AddIncoming stores an authenticated plaintext once for each sender and
 // network message ID. The composite row key doubles as persistent replay state.
 func (s *Store) AddIncoming(
@@ -354,6 +398,31 @@ func validOutgoingTransition(current, next State) bool {
 	default:
 		return false
 	}
+}
+
+func validReconciledTransition(current, next State) bool {
+	if next == StateDelivered || next == StateExpired || next == StateFailed {
+		return true
+	}
+	rank := func(state State) int {
+		switch state {
+		case StateSubmitting, StateWaitingForNode:
+			return 0
+		case StateQueuedOnNode:
+			return 1
+		case StateTransmitting:
+			return 2
+		case StateWaitingAck, StateSent:
+			return 3
+		default:
+			return -1
+		}
+	}
+	return rank(next) > rank(current)
+}
+
+func terminalOutgoingState(state State) bool {
+	return state == StateDelivered || state == StateFailed || state == StateExpired
 }
 
 func newMessageID() (string, error) {
