@@ -148,12 +148,12 @@ make verify
 
 Phase 0 is complete. All four Heltec boards transmitted and received successfully, the C/Z pair achieved 100% PDR in both 100-packet directions, and a controlled contention test confirmed CAD with randomized backoff. Detailed evidence is recorded in `actual_progress.md`.
 
-The verified radio profile is:
+The current default radio profile is:
 
 ```text
 Frequency:        866.0 MHz
 Bandwidth:        125.0 kHz
-Spreading factor: SF7
+Spreading factor: SF8
 Coding rate:      4/5
 Transmit power:   10 dBm
 Preamble:         8 symbols
