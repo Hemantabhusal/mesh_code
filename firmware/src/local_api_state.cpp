@@ -328,12 +328,11 @@ bool LocalApiState::record_outbound_attempt(
                                   : active_retry_ms + elapsed_ms;
         }
 
-        if (active_retry_ms >= kOutboundRetentionMs) {
-            // DELIVERY_ACK is transport-only and has no user-visible row. DATA
-            // remains as an expired record until its sender persists the state.
-            if (header.type == protocol::PacketType::DeliveryAcknowledgement) {
-                return remove_outbound(index);
-            }
+        if (active_retry_ms >= kOutboundRetentionMs &&
+            header.type == protocol::PacketType::Data) {
+            // DATA retains a terminal record until its sender persists the
+            // state. DELIVERY_ACK keeps retrying because it is the only final
+            // delivery proof available to the sender.
             outbound_[index].active_retry_ms = active_retry_ms;
             outbound_[index].last_attempt_ms = now_ms;
             outbound_[index].state = TransportState::Expired;

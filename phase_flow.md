@@ -437,7 +437,7 @@ Add a persistent sender-node delivery queue, destination mailbox behavior, authe
 - enforce total queue, per-user mailbox, retry, and expiry limits
 - reject new packets with queue_full instead of silently dropping them
 - retain expired DATA status until the authenticated sender client persists it, then remove the ciphertext safely
-- retain a transport-only DELIVERY_ACK for the same five-hour powered retry window, then remove it
+- retain and slowly retry a transport-only DELIVERY_ACK until its custody acknowledgement arrives
 ```
 
 ### 6.4 Go Client History And Status Tasks

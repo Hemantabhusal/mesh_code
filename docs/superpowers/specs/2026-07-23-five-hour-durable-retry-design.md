@@ -22,8 +22,9 @@ RTC or external time source.
   and continue from the persisted accumulated time.
 - Saturate the fast-attempt counter at eight; elapsed powered time, not attempt
   count, controls expiry.
-- Apply the same durable retry window to DATA and transport-only DELIVERY_ACK
-  packets.
+- Apply the five-hour expiry only to DATA that has not transferred custody.
+- Keep a transport-only DELIVERY_ACK on slow retry until its custody
+  acknowledgement arrives; it is the sender's only final delivery proof.
 
 ## Custody And Deletion
 
@@ -35,8 +36,9 @@ to retain the ciphertext until its intended client pulls and acknowledges it.
 If custody is not transferred within five powered hours, DATA enters `expired`.
 The node retains that terminal record until the authenticated sender client has
 persisted the state and acknowledges cleanup; it is never silently discarded.
-A transport-only DELIVERY_ACK can be removed after its own five-hour retry
-window because it has no user-visible history row.
+A transport-only DELIVERY_ACK is not automatically expired. It remains durable
+and retries slowly until the sender node returns its custody acknowledgement,
+which safely removes the acknowledgement from the outbound queue.
 
 ## Persistence Compatibility
 

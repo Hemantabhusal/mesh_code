@@ -221,11 +221,24 @@ int main() {
             mesh::local_api::kOutboundRetentionMs,
             false,
             0));
-        assert(state.queued_count() == 0);
+        assert(state.queued_count() == 1);
+        std::size_t due_length = 0;
+        assert(!state.next_outbound(
+            mesh::local_api::kOutboundRetentionMs +
+                mesh::local_api::kSlowRetryDelayMs - 1,
+            packet.data(),
+            packet.size(),
+            due_length));
+        assert(state.next_outbound(
+            mesh::local_api::kOutboundRetentionMs +
+                mesh::local_api::kSlowRetryDelayMs,
+            packet.data(),
+            packet.size(),
+            due_length));
 
         LocalApiState restored(1, &persistence);
         assert(restored.begin());
-        assert(restored.queued_count() == 0);
+        assert(restored.queued_count() == 1);
     }
 
     {
