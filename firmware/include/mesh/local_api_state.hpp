@@ -13,11 +13,13 @@ inline constexpr std::size_t kMaximumRegisteredClients = 2;
 inline constexpr std::size_t kPersistentOutboundCapacity = 8;
 inline constexpr std::size_t kPersistentInboundCapacity = 12;
 inline constexpr std::size_t kPerUserInboxCapacity = 8;
-inline constexpr std::uint8_t kMaximumDeliveryAttempts = 8;
+inline constexpr std::uint8_t kFastRetryAttempts = 8;
 inline constexpr std::uint32_t kInitialRetryDelayMs = 1000;
 inline constexpr std::uint32_t kMaximumRetryDelayMs = 30000;
+inline constexpr std::uint32_t kSlowRetryDelayMs = 5U * 60U * 1000U;
+inline constexpr std::uint32_t kOutboundRetentionMs = 5U * 60U * 60U * 1000U;
 inline constexpr std::size_t kMaximumSnapshotSize =
-    8 + kPersistentOutboundCapacity * (4 + protocol::kMaxPacketSize) +
+    8 + kPersistentOutboundCapacity * (8 + protocol::kMaxPacketSize) +
     kPersistentInboundCapacity * (2 + protocol::kMaxPacketSize) + 4;
 
 using UserHash = std::array<std::uint8_t, 8>;
@@ -136,6 +138,8 @@ class LocalApiState {
         TransportState state{TransportState::Queued};
         std::uint8_t attempts{};
         std::uint32_t next_attempt_ms{};
+        std::uint32_t active_retry_ms{};
+        std::uint32_t last_attempt_ms{};
     };
 
     struct InboxPacket {

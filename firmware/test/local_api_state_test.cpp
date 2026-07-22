@@ -129,6 +129,31 @@ std::size_t make_custody_ack(
     return mesh::protocol::kHeaderSize;
 }
 
+std::uint16_t test_read_u16(const std::uint8_t* input) {
+    return static_cast<std::uint16_t>(
+        (static_cast<std::uint16_t>(input[0]) << 8U) | input[1]);
+}
+
+void test_put_u32(std::uint8_t* output, std::uint32_t value) {
+    output[0] = static_cast<std::uint8_t>(value >> 24U);
+    output[1] = static_cast<std::uint8_t>(value >> 16U);
+    output[2] = static_cast<std::uint8_t>(value >> 8U);
+    output[3] = static_cast<std::uint8_t>(value);
+}
+
+std::uint32_t test_crc32(const std::uint8_t* data, std::size_t length) {
+    std::uint32_t crc = 0xffffffffU;
+    for (std::size_t index = 0; index < length; ++index) {
+        crc ^= data[index];
+        for (std::uint8_t bit = 0; bit < 8; ++bit) {
+            const auto mask = static_cast<std::uint32_t>(
+                -static_cast<std::int32_t>(crc & 1U));
+            crc = (crc >> 1U) ^ (0xedb88320U & mask);
+        }
+    }
+    return ~crc;
+}
+
 }  // namespace
 
 int main() {
@@ -180,7 +205,7 @@ int main() {
         mesh::local_api::MessageId message_id{};
         std::copy(packet.begin() + 10, packet.begin() + 26, message_id.begin());
         for (std::uint8_t attempt = 0;
-             attempt < mesh::local_api::kMaximumDeliveryAttempts;
+             attempt < mesh::local_api::kFastRetryAttempts;
              ++attempt) {
             assert(state.record_outbound_attempt(
                 mesh::protocol::PacketType::DeliveryAcknowledgement,
@@ -189,6 +214,13 @@ int main() {
                 false,
                 0));
         }
+        assert(state.queued_count() == 1);
+        assert(state.record_outbound_attempt(
+            mesh::protocol::PacketType::DeliveryAcknowledgement,
+            message_id,
+            mesh::local_api::kOutboundRetentionMs,
+            false,
+            0));
         assert(state.queued_count() == 0);
 
         LocalApiState restored(1, &persistence);
@@ -269,6 +301,44 @@ int main() {
         std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
         const auto length = make_packet(PacketFields{}, packet);
         assert(state.submit(kTokenA, packet.data(), length) == SubmitResult::Accepted);
+        mesh::local_api::MessageId message_id{};
+        std::copy(packet.begin() + 10, packet.begin() + 26, message_id.begin());
+
+        std::uint32_t now_ms = 0;
+        for (std::uint8_t attempt = 0;
+             attempt < mesh::local_api::kFastRetryAttempts;
+             ++attempt) {
+            assert(state.record_outbound_attempt(
+                mesh::protocol::PacketType::Data,
+                message_id,
+                now_ms,
+                false,
+                0));
+            now_ms += 30000U;
+        }
+        const auto last_attempt_ms = now_ms - 30000U;
+        std::size_t due_length = 0;
+        assert(!state.next_outbound(
+            last_attempt_ms + mesh::local_api::kSlowRetryDelayMs - 1,
+            packet.data(),
+            packet.size(),
+            due_length));
+        assert(state.next_outbound(
+            last_attempt_ms + mesh::local_api::kSlowRetryDelayMs,
+            packet.data(),
+            packet.size(),
+            due_length));
+    }
+
+    {
+        MemoryPersistence persistence;
+        LocalApiState state(1, &persistence);
+        assert(state.begin());
+        assert(state.register_client(kUserA, kTokenA));
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_packet(PacketFields{}, packet);
+        assert(state.submit(kTokenA, packet.data(), length) == SubmitResult::Accepted);
         const auto valid_snapshot = persistence.bytes;
         assert(!valid_snapshot.empty());
 
@@ -338,18 +408,25 @@ int main() {
         assert(state.submit(kTokenA, packet.data(), length) == SubmitResult::Accepted);
         mesh::local_api::MessageId message_id{};
         std::copy(packet.begin() + 10, packet.begin() + 26, message_id.begin());
-        for (std::uint8_t attempt = 0;
-             attempt < mesh::local_api::kMaximumDeliveryAttempts;
-             ++attempt) {
-            assert(state.record_outbound_attempt(
-                mesh::protocol::PacketType::Data,
-                message_id,
-                static_cast<std::uint32_t>(attempt) * 30000U,
-                false,
-                0));
-        }
+        assert(state.record_outbound_attempt(
+            mesh::protocol::PacketType::Data, message_id, 0, false, 0));
+        assert(state.record_outbound_attempt(
+            mesh::protocol::PacketType::Data,
+            message_id,
+            mesh::local_api::kOutboundRetentionMs - 1,
+            false,
+            0));
 
         mesh::local_api::OutboxStatus status{};
+        assert(state.outbox_statuses(kTokenA, &status, 1) == 1);
+        assert(status.state == TransportState::Transmitting);
+        assert(state.record_outbound_attempt(
+            mesh::protocol::PacketType::Data,
+            message_id,
+            mesh::local_api::kOutboundRetentionMs,
+            false,
+            0));
+
         assert(state.outbox_statuses(kTokenA, &status, 1) == 1);
         assert(status.state == TransportState::Expired);
         std::size_t due_length = 0;
@@ -379,6 +456,100 @@ int main() {
         LocalApiState cleaned(1, &persistence);
         assert(cleaned.begin());
         assert(cleaned.queued_count() == 0);
+    }
+
+    {
+        MemoryPersistence persistence;
+        LocalApiState state(1, &persistence);
+        assert(state.begin());
+        assert(state.register_client(kUserA, kTokenA));
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_packet(PacketFields{}, packet, 0x61);
+        assert(state.submit(kTokenA, packet.data(), length) == SubmitResult::Accepted);
+        mesh::local_api::MessageId message_id{};
+        std::copy(packet.begin() + 10, packet.begin() + 26, message_id.begin());
+        assert(state.record_outbound_attempt(
+            mesh::protocol::PacketType::Data, message_id, 0, false, 0));
+        assert(state.record_outbound_attempt(
+            mesh::protocol::PacketType::Data,
+            message_id,
+            mesh::local_api::kOutboundRetentionMs -
+                mesh::local_api::kSlowRetryDelayMs,
+            false,
+            0));
+
+        LocalApiState restored(1, &persistence);
+        assert(restored.begin());
+        assert(restored.register_client(kUserA, kTokenA));
+        assert(restored.record_outbound_attempt(
+            mesh::protocol::PacketType::Data,
+            message_id,
+            mesh::local_api::kSlowRetryDelayMs - 1,
+            false,
+            0));
+        mesh::local_api::OutboxStatus status{};
+        assert(restored.outbox_statuses(kTokenA, &status, 1) == 1);
+        assert(status.state == TransportState::Transmitting);
+        assert(restored.record_outbound_attempt(
+            mesh::protocol::PacketType::Data,
+            message_id,
+            mesh::local_api::kSlowRetryDelayMs,
+            false,
+            0));
+        assert(restored.outbox_statuses(kTokenA, &status, 1) == 1);
+        assert(status.state == TransportState::Expired);
+    }
+
+    {
+        MemoryPersistence persistence;
+        LocalApiState state(1, &persistence);
+        assert(state.begin());
+        assert(state.register_client(kUserA, kTokenA));
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_packet(PacketFields{}, packet, 0x62);
+        assert(state.submit(kTokenA, packet.data(), length) == SubmitResult::Accepted);
+        const auto version_two = persistence.bytes;
+        assert(version_two.size() >= 20);
+        assert(version_two[4] == 2);
+        assert(version_two[5] == 1 && version_two[6] == 0);
+        const auto packet_length = static_cast<std::size_t>(
+            test_read_u16(version_two.data() + 10));
+        assert(packet_length == length);
+
+        std::vector<std::uint8_t> version_one;
+        version_one.insert(version_one.end(), version_two.begin(), version_two.begin() + 8);
+        version_one[4] = 1;
+        version_one.insert(
+            version_one.end(), version_two.begin() + 8, version_two.begin() + 12);
+        version_one.insert(
+            version_one.end(),
+            version_two.begin() + 16,
+            version_two.begin() + 16 + packet_length);
+        const auto checksum_offset = version_one.size();
+        version_one.resize(checksum_offset + 4);
+        test_put_u32(
+            version_one.data() + checksum_offset,
+            test_crc32(version_one.data(), checksum_offset));
+        persistence.bytes = version_one;
+
+        LocalApiState restored(1, &persistence);
+        assert(restored.begin());
+        assert(restored.register_client(kUserA, kTokenA));
+        mesh::local_api::MessageId message_id{};
+        std::copy(packet.begin() + 10, packet.begin() + 26, message_id.begin());
+        assert(restored.record_outbound_attempt(
+            mesh::protocol::PacketType::Data, message_id, 0, false, 0));
+        assert(restored.record_outbound_attempt(
+            mesh::protocol::PacketType::Data,
+            message_id,
+            mesh::local_api::kOutboundRetentionMs - 1,
+            false,
+            0));
+        mesh::local_api::OutboxStatus status{};
+        assert(restored.outbox_statuses(kTokenA, &status, 1) == 1);
+        assert(status.state == TransportState::Transmitting);
     }
 
     {

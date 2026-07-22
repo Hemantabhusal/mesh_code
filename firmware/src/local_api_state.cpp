@@ -7,7 +7,8 @@ namespace mesh::local_api {
 namespace {
 
 constexpr std::array<std::uint8_t, 4> kSnapshotMagic{'M', 'S', 'H', '3'};
-constexpr std::uint8_t kSnapshotVersion = 1;
+constexpr std::uint8_t kSnapshotVersion1 = 1;
+constexpr std::uint8_t kSnapshotVersion = 2;
 
 bool same_token(const SessionToken& left, const SessionToken& right) {
     std::uint8_t difference = 0;
@@ -88,6 +89,9 @@ bool time_reached(std::uint32_t now, std::uint32_t deadline) {
 }
 
 std::uint32_t retry_delay(std::uint8_t attempts) {
+    if (attempts >= kFastRetryAttempts) {
+        return kSlowRetryDelayMs;
+    }
     std::uint32_t delay = kInitialRetryDelayMs;
     for (std::uint8_t index = 1; index < attempts && delay < kMaximumRetryDelayMs;
          ++index) {
@@ -315,18 +319,30 @@ bool LocalApiState::record_outbound_attempt(
             header.type != type || header.message_id != message_id) {
             continue;
         }
-        // DELIVERY_ACK is transport-only and has no user-visible outbox row.
-        // Once its retry budget is exhausted, remove it instead of retaining
-        // an unreachable terminal record in the bounded queue.
-        if (header.type == protocol::PacketType::DeliveryAcknowledgement &&
-            outbound_[index].attempts + 1 >= kMaximumDeliveryAttempts) {
-            return remove_outbound(index);
-        }
         const auto previous = outbound_[index];
-        ++outbound_[index].attempts;
-        if (outbound_[index].attempts >= kMaximumDeliveryAttempts) {
+        auto active_retry_ms = outbound_[index].active_retry_ms;
+        if (outbound_[index].attempts != 0) {
+            const auto elapsed_ms = now_ms - outbound_[index].last_attempt_ms;
+            active_retry_ms = elapsed_ms >= kOutboundRetentionMs - active_retry_ms
+                                  ? kOutboundRetentionMs
+                                  : active_retry_ms + elapsed_ms;
+        }
+
+        if (active_retry_ms >= kOutboundRetentionMs) {
+            // DELIVERY_ACK is transport-only and has no user-visible row. DATA
+            // remains as an expired record until its sender persists the state.
+            if (header.type == protocol::PacketType::DeliveryAcknowledgement) {
+                return remove_outbound(index);
+            }
+            outbound_[index].active_retry_ms = active_retry_ms;
+            outbound_[index].last_attempt_ms = now_ms;
             outbound_[index].state = TransportState::Expired;
         } else {
+            outbound_[index].active_retry_ms = active_retry_ms;
+            outbound_[index].last_attempt_ms = now_ms;
+            if (outbound_[index].attempts < kFastRetryAttempts) {
+                ++outbound_[index].attempts;
+            }
             outbound_[index].state = TransportState::Transmitting;
             outbound_[index].next_attempt_ms =
                 now_ms + retry_delay(outbound_[index].attempts) +
@@ -518,13 +534,16 @@ bool LocalApiState::encode_snapshot(std::size_t& length) {
 
     for (std::size_t index = 0; index < outbound_count_; ++index) {
         const auto& queued = outbound_[index];
-        if (queued.length > protocol::kMaxPacketSize || offset + 4 + queued.length + 4 > snapshot_buffer_.size()) {
+        if (queued.length > protocol::kMaxPacketSize ||
+            offset + 8 + queued.length + 4 > snapshot_buffer_.size()) {
             return false;
         }
         snapshot_buffer_[offset++] = static_cast<std::uint8_t>(queued.state);
         snapshot_buffer_[offset++] = queued.attempts;
         put_u16(snapshot_buffer_.data() + offset, static_cast<std::uint16_t>(queued.length));
         offset += 2;
+        put_u32(snapshot_buffer_.data() + offset, queued.active_retry_ms);
+        offset += 4;
         std::copy(queued.bytes.begin(), queued.bytes.begin() + queued.length,
                   snapshot_buffer_.begin() + offset);
         offset += queued.length;
@@ -548,10 +567,11 @@ bool LocalApiState::encode_snapshot(std::size_t& length) {
 bool LocalApiState::decode_snapshot(const std::uint8_t* encoded, std::size_t length) {
     if (encoded == nullptr || length < 12 ||
         !std::equal(kSnapshotMagic.begin(), kSnapshotMagic.end(), encoded) ||
-        encoded[4] != kSnapshotVersion ||
+        (encoded[4] != kSnapshotVersion1 && encoded[4] != kSnapshotVersion) ||
         read_u32(encoded + length - 4) != crc32(encoded, length - 4)) {
         return false;
     }
+    const auto snapshot_version = encoded[4];
     const auto outbound_count = static_cast<std::size_t>(encoded[5]);
     const auto inbox_count = static_cast<std::size_t>(encoded[6]);
     if (outbound_count > outbound_.size() || inbox_count > inbox_.size()) {
@@ -562,15 +582,23 @@ bool LocalApiState::decode_snapshot(const std::uint8_t* encoded, std::size_t len
     std::array<InboxPacket, kPersistentInboundCapacity> inbox{};
     std::size_t offset = 8;
     for (std::size_t index = 0; index < outbound_count; ++index) {
-        if (offset + 4 > length - 4) {
+        const auto metadata_length =
+            snapshot_version == kSnapshotVersion ? 8U : 4U;
+        if (offset + metadata_length > length - 4) {
             return false;
         }
         const auto state = static_cast<TransportState>(encoded[offset++]);
         const auto attempts = encoded[offset++];
         const auto packet_length = static_cast<std::size_t>(read_u16(encoded + offset));
         offset += 2;
+        std::uint32_t active_retry_ms = 0;
+        if (snapshot_version == kSnapshotVersion) {
+            active_retry_ms = read_u32(encoded + offset);
+            offset += 4;
+        }
         if (state < TransportState::Queued || state > TransportState::Expired ||
-            attempts > kMaximumDeliveryAttempts ||
+            attempts > kFastRetryAttempts ||
+            active_retry_ms > kOutboundRetentionMs ||
             packet_length < protocol::kHeaderSize || packet_length > protocol::kMaxPacketSize ||
             offset + packet_length > length - 4) {
             return false;
@@ -586,6 +614,8 @@ bool LocalApiState::decode_snapshot(const std::uint8_t* encoded, std::size_t len
         outbound[index].state = state;
         outbound[index].attempts = attempts;
         outbound[index].next_attempt_ms = 0;
+        outbound[index].active_retry_ms = active_retry_ms;
+        outbound[index].last_attempt_ms = 0;
         offset += packet_length;
     }
     for (std::size_t index = 0; index < inbox_count; ++index) {
