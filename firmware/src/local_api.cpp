@@ -136,10 +136,11 @@ void LocalApiService::handle_status() {
     std::snprintf(
         response,
         sizeof(response),
-        "{\"api_version\":1,\"firmware_version\":\"%s\",\"node_id\":%u,"
+		"{\"api_version\":%u,\"firmware_version\":\"%s\",\"node_id\":%u,"
         "\"radio_ready\":%s,\"registered_clients\":%u,"
         "\"persistent_queue_depth\":%u,\"persistent_inbox_depth\":%u}",
-        config::kFirmwareVersion,
+		config::kLocalApiVersion,
+		config::kFirmwareVersion,
         config::kNodeId,
         radio_ready_ ? "true" : "false",
         static_cast<unsigned>(state_.registered_count()),

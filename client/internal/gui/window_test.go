@@ -317,7 +317,7 @@ func TestConnectNodeRequiresReadyStatusAndRegistration(t *testing.T) {
 		t.Fatalf("GenerateIdentity() error = %v", err)
 	}
 	node := &fakeNodeConnector{status: nodeapi.Status{
-		APIVersion:      1,
+		APIVersion:      nodeapi.APIVersion,
 		FirmwareVersion: "0.4.0-dev",
 		NodeID:          2,
 		RadioReady:      true,

@@ -18,6 +18,7 @@ import (
 )
 
 const (
+	APIVersion            = 2
 	defaultRequestTimeout = 3 * time.Second
 	maximumResponseBytes  = 4096
 	maximumSessionIDBytes = 64
@@ -102,7 +103,7 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	if err := json.Unmarshal(body, &status); err != nil {
 		return Status{}, fmt.Errorf("decode node status: %w", err)
 	}
-	if status.APIVersion != 1 || status.NodeID == 0 || status.FirmwareVersion == "" {
+	if status.APIVersion != APIVersion || status.NodeID == 0 || status.FirmwareVersion == "" {
 		return Status{}, fmt.Errorf("node returned incomplete status")
 	}
 	return status, nil

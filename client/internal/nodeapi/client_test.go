@@ -18,7 +18,7 @@ func TestClientStatusDecodesNodeState(t *testing.T) {
 			t.Fatalf("request = %s %s, want GET /v1/status", request.Method, request.URL.Path)
 		}
 		writer.Header().Set("Content-Type", "application/json")
-		_, _ = writer.Write([]byte(`{"api_version":1,"firmware_version":"0.5.0-dev","node_id":2,"radio_ready":true,"registered_clients":1,"persistent_queue_depth":2,"persistent_inbox_depth":3}`))
+		_, _ = writer.Write([]byte(`{"api_version":2,"firmware_version":"0.5.0-dev","node_id":2,"radio_ready":true,"registered_clients":1,"persistent_queue_depth":2,"persistent_inbox_depth":3}`))
 	}))
 	defer server.Close()
 
@@ -30,7 +30,7 @@ func TestClientStatusDecodesNodeState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Status() error = %v", err)
 	}
-	if status.APIVersion != 1 || status.NodeID != 2 || !status.RadioReady {
+	if status.APIVersion != 2 || status.NodeID != 2 || !status.RadioReady {
 		t.Fatalf("Status() = %#v", status)
 	}
 	if status.PersistentQueueDepth != 2 || status.PersistentInboxDepth != 3 {
