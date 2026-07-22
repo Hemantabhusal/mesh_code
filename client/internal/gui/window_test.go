@@ -6,10 +6,12 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
@@ -29,6 +31,7 @@ type fakeNodeConnector struct {
 }
 
 type fakeDirectMessenger struct {
+	mu          sync.Mutex
 	sendStarted chan struct{}
 	sendRelease chan struct{}
 	sendResult  history.Message
@@ -40,6 +43,8 @@ type fakeDirectMessenger struct {
 	syncError   error
 	syncCalls   int
 	syncNode    uint16
+	syncStarted chan struct{}
+	syncRelease chan struct{}
 }
 
 func (f *fakeDirectMessenger) Send(
@@ -64,9 +69,26 @@ func (f *fakeDirectMessenger) Sync(
 	_ context.Context,
 	localNode uint16,
 ) (chat.SyncResult, error) {
+	f.mu.Lock()
 	f.syncCalls++
 	f.syncNode = localNode
+	f.mu.Unlock()
+	if f.syncStarted != nil {
+		select {
+		case f.syncStarted <- struct{}{}:
+		default:
+		}
+	}
+	if f.syncRelease != nil {
+		<-f.syncRelease
+	}
 	return f.syncResult, f.syncError
+}
+
+func (f *fakeDirectMessenger) syncSnapshot() (int, uint16) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.syncCalls, f.syncNode
 }
 
 func (f *fakeNodeConnector) Status(context.Context) (nodeapi.Status, error) {
@@ -111,9 +133,12 @@ func TestWindowShowsCurrentProfileAndIdentity(t *testing.T) {
 		t.Fatalf("NewWindow() error = %v", err)
 	}
 	userHash := identity.UserHash()
-	want := "Profile: client-a1\nIdentity: " + hex.EncodeToString(userHash[:])
+	want := "client-a1\nID " + hex.EncodeToString(userHash[:4])
 	if view.identityStatus == nil || view.identityStatus.Text != want {
 		t.Fatalf("identity status = %#v, want %q", view.identityStatus, want)
+	}
+	if view.checkButton == nil || view.checkButton.Text != "Sync now" || view.checkButton.Icon == nil {
+		t.Fatalf("sync fallback button = %#v, want labeled button with icon", view.checkButton)
 	}
 	titledWindow, ok := fyneWindow.(interface{ Title() string })
 	if !ok {
@@ -272,18 +297,117 @@ func TestWindowChecksMessagesOnlyWhenConnected(t *testing.T) {
 	view.direct = direct
 
 	view.checkMessages()
-	if direct.syncCalls != 0 {
+	if calls, _ := direct.syncSnapshot(); calls != 0 {
 		t.Fatal("message sync ran without a registered node")
 	}
 	view.connectedNodeID = 4
 	view.checkMessages()
-	waitForGUI(t, func() bool { return direct.syncCalls == 1 })
+	waitForGUI(t, func() bool {
+		calls, _ := direct.syncSnapshot()
+		return calls == 1
+	})
 	waitForGUI(t, func() bool { return strings.Contains(view.status.Text, "2 received") })
-	if direct.syncNode != 4 || !strings.Contains(view.status.Text, "1 duplicate") ||
+	_, syncNode := direct.syncSnapshot()
+	if syncNode != 4 || !strings.Contains(view.status.Text, "1 duplicate") ||
 		!strings.Contains(view.status.Text, "1 rejected") ||
 		!strings.Contains(view.status.Text, "2 acknowledgements sent") ||
 		!strings.Contains(view.status.Text, "1 delivery confirmed") {
-		t.Fatalf("sync node/status = %d, %q", direct.syncNode, view.status.Text)
+		t.Fatalf("sync node/status = %d, %q", syncNode, view.status.Text)
+	}
+}
+
+func TestWindowAutomaticallySyncsWhenConnected(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+	direct := &fakeDirectMessenger{syncStarted: make(chan struct{}, 1)}
+	view.direct = direct
+	view.connectedNodeID = 4
+
+	view.startAutomaticSync(10 * time.Millisecond)
+	defer view.StopAutomaticSync()
+
+	select {
+	case <-direct.syncStarted:
+	case <-time.After(time.Second):
+		t.Fatal("automatic message sync did not start")
+	}
+	waitForGUI(t, func() bool {
+		calls, node := direct.syncSnapshot()
+		return calls == 1 && node == 4 && !view.syncInProgress
+	})
+}
+
+func TestWindowAutomaticSyncDoesNotOverlap(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+	direct := &fakeDirectMessenger{
+		syncStarted: make(chan struct{}, 2),
+		syncRelease: make(chan struct{}),
+	}
+	view.direct = direct
+	view.connectedNodeID = 4
+
+	view.startAutomaticSync(10 * time.Millisecond)
+	defer view.StopAutomaticSync()
+	select {
+	case <-direct.syncStarted:
+	case <-time.After(time.Second):
+		t.Fatal("first automatic sync did not start")
+	}
+	select {
+	case <-direct.syncStarted:
+		t.Fatal("automatic sync overlapped an in-progress sync")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(direct.syncRelease)
+}
+
+func TestWindowAutomaticEmptySyncPreservesStatus(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+	direct := &fakeDirectMessenger{syncStarted: make(chan struct{}, 1)}
+	view.direct = direct
+	view.connectedNodeID = 4
+	view.status.SetText("Stored durably on node.")
+
+	view.startAutomaticSync(10 * time.Millisecond)
+	defer view.StopAutomaticSync()
+	select {
+	case <-direct.syncStarted:
+	case <-time.After(time.Second):
+		t.Fatal("automatic message sync did not start")
+	}
+	waitForGUI(t, func() bool { return !view.syncInProgress })
+	view.StopAutomaticSync()
+	if view.status.Text != "Stored durably on node." {
+		t.Fatalf("status = %q, want silent empty automatic sync", view.status.Text)
+	}
+}
+
+func TestWindowAutomaticSyncBacksOffAfterFailure(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+	direct := &fakeDirectMessenger{
+		syncError:   errors.New("node unavailable"),
+		syncStarted: make(chan struct{}, 2),
+	}
+	view.direct = direct
+	view.connectedNodeID = 4
+
+	view.startAutomaticSync(10 * time.Millisecond)
+	defer view.StopAutomaticSync()
+	select {
+	case <-direct.syncStarted:
+	case <-time.After(time.Second):
+		t.Fatal("first automatic sync did not start")
+	}
+	waitForGUI(t, func() bool {
+		return strings.Contains(view.status.Text, "node unavailable") && !view.syncInProgress
+	})
+	select {
+	case <-direct.syncStarted:
+		t.Fatal("automatic sync retried immediately after failure")
+	case <-time.After(50 * time.Millisecond):
 	}
 }
 
@@ -391,7 +515,7 @@ func TestConnectNodeRequiresReadyStatusAndRegistration(t *testing.T) {
 	}
 }
 
-func TestMessageBubbleUsesThemeAwareCard(t *testing.T) {
+func TestMessageBubbleUsesRoundedThemeBackground(t *testing.T) {
 	application := test.NewApp()
 	defer application.Quit()
 	bubble := messageBubble(history.Message{
@@ -399,8 +523,13 @@ func TestMessageBubbleUsesThemeAwareCard(t *testing.T) {
 		State:     history.StateReceived,
 		Direction: history.DirectionIncoming,
 	})
-	if !containsCard(bubble) {
-		t.Fatal("message bubble does not contain a theme-aware widget.Card")
+	background := findRoundedRectangle(bubble)
+	if background == nil || background.FillColor == nil || background.CornerRadius < 8 {
+		t.Fatalf("message bubble background = %#v, want rounded theme background", background)
+	}
+	state := findLabel(bubble, "Received")
+	if state == nil || state.Importance == widget.LowImportance {
+		t.Fatalf("message state label = %#v, want readable normal-contrast text", state)
 	}
 }
 
@@ -420,18 +549,48 @@ func TestMessageBubbleHasUsefulMinimumWidth(t *testing.T) {
 	}
 }
 
-func containsCard(object fyne.CanvasObject) bool {
-	if _, ok := object.(*widget.Card); ok {
-		return true
+func TestMessageBubbleShowsStateAndTime(t *testing.T) {
+	application := test.NewApp()
+	defer application.Quit()
+	bubble := messageBubble(history.Message{
+		Body:      "P4-A-Z1-01",
+		State:     history.StateDelivered,
+		Direction: history.DirectionOutgoing,
+		CreatedAt: time.Date(2026, time.July, 23, 14, 5, 0, 0, time.Local),
+	})
+	if label := findLabel(bubble, "Delivered · 14:05"); label == nil {
+		t.Fatal("message bubble does not show compact state and time metadata")
 	}
-	container, ok := object.(*fyne.Container)
+}
+
+func findRoundedRectangle(object fyne.CanvasObject) *canvas.Rectangle {
+	if rectangle, ok := object.(*canvas.Rectangle); ok && rectangle.CornerRadius > 0 {
+		return rectangle
+	}
+	canvasContainer, ok := object.(*fyne.Container)
 	if !ok {
-		return false
+		return nil
 	}
-	for _, child := range container.Objects {
-		if containsCard(child) {
-			return true
+	for _, child := range canvasContainer.Objects {
+		if rectangle := findRoundedRectangle(child); rectangle != nil {
+			return rectangle
 		}
 	}
-	return false
+	return nil
+}
+
+func findLabel(object fyne.CanvasObject, text string) *widget.Label {
+	if label, ok := object.(*widget.Label); ok && label.Text == text {
+		return label
+	}
+	canvasContainer, ok := object.(*fyne.Container)
+	if !ok {
+		return nil
+	}
+	for _, child := range canvasContainer.Objects {
+		if label := findLabel(child, text); label != nil {
+			return label
+		}
+	}
+	return nil
 }

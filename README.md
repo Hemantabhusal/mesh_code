@@ -120,45 +120,45 @@ go run -tags migrated_fynedo ./cmd/mesh-gui
 
 ## Phase 4 Two-Laptop Profiles
 
-Phase 4 uses two GUI processes on each laptop. Each process must have a unique
-absolute profile directory; otherwise the processes would share one identity,
-contact list, and history database. The GUI displays the profile name and full
-user hash in the left panel so the windows can be distinguished.
+Each GUI process must have a unique absolute profile directory; otherwise the
+processes would share one identity, contact list, and history database. The GUI
+displays the profile name and full user hash in the left panel so simultaneous
+users can be distinguished.
 
-On the Linux laptop connected to `MeshNode-1`, open two terminals at the
+Physical acceptance used one Windows profile connected to `MeshNode-1` and two
+Linux profiles sharing `MeshNode-4`. On Linux, open two terminals at the
 repository root:
 
 ```bash
-MESH_PROFILE_DIR="$HOME/.config/mesh-client-a1" \
-MESH_DIRECT_PEER_NODE_ID=4 \
+MESH_PROFILE_DIR="$HOME/.config/mesh-client-z1" \
+MESH_DIRECT_PEER_NODE_ID=1 \
 make gui
 ```
 
 ```bash
-MESH_PROFILE_DIR="$HOME/.config/mesh-client-a2" \
-MESH_DIRECT_PEER_NODE_ID=4 \
+MESH_PROFILE_DIR="$HOME/.config/mesh-client-z2" \
+MESH_DIRECT_PEER_NODE_ID=1 \
 make gui
 ```
 
-On the Windows laptop connected to `MeshNode-4`, open two PowerShell windows
-in the repository's `client` directory:
+On the Windows laptop connected to `MeshNode-1`, open PowerShell in the
+repository's `client` directory:
 
 ```powershell
-$env:MESH_PROFILE_DIR = "$env:APPDATA\mesh-client-z1"
-$env:MESH_DIRECT_PEER_NODE_ID = "1"
-go run -tags migrated_fynedo ./cmd/mesh-gui
+$env:MESH_PROFILE_DIR = "$env:APPDATA\mesh-client-a"
+$env:MESH_DIRECT_PEER_NODE_ID = "4"
+.\mesh-gui.exe
 ```
 
-```powershell
-$env:MESH_PROFILE_DIR = "$env:APPDATA\mesh-client-z2"
-$env:MESH_DIRECT_PEER_NODE_ID = "1"
-go run -tags migrated_fynedo ./cmd/mesh-gui
-```
+The Windows user imports both Linux contacts, and each Linux user imports the
+Windows contact. Physical acceptance passed with messages addressed to Z1 and
+Z2 appearing only in the intended profile, plus reverse messages from both
+Linux users to the Windows user.
 
-Exchange contacts only between the intended pairs (`A1`/`Z1` and `A2`/`Z2`).
-Phase 4 physical acceptance requires both pairs to exchange messages while
-each destination profile sees only its own ciphertext and both sender
-histories eventually show `Delivered`.
+While connected, the GUI synchronizes its node mailbox and delivery state every
+three seconds. Empty automatic checks do not replace the current status text,
+overlapping checks are skipped, and a failed automatic check waits nine seconds
+before retrying. **Check messages** remains available as a manual fallback.
 
 The database contains friendly contact names and local chat history. Public contact cards are stored beside it in `contacts.json`, while the private identity remains in the same protected client profile. These files should not be shared or committed.
 

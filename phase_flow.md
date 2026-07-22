@@ -507,7 +507,7 @@ nodes finished with persistent queue and inbox depths of zero.
 
 ## 7. Phase 4 - Two Users Per Node
 
-**Status:** Implementation ready; two-laptop physical acceptance pending.
+**Status:** Complete; two-laptop physical acceptance passed on 2026-07-22.
 
 The firmware already has a two-client registry, sender-owned outbox access,
 recipient-separated inbox access, and one serialized radio queue. The desktop
@@ -573,6 +573,14 @@ Node Z:
 ### 7.7 Phase 4 Exit Condition
 
 Phase 4 is complete when two clients can share one Heltec node under low traffic without mailbox confusion or plaintext exposure.
+
+Physical acceptance met this condition using one Windows client through Node A
+and two independent Linux client profiles sharing Node Z. Node Z registered both
+user hashes simultaneously. Distinct bidirectional messages reached only their
+intended client profile; neither Linux user received the other user's packet,
+and the corresponding delivery states completed normally. This verifies the
+two-user-per-node boundary without claiming that two users on both nodes were
+physically exercised at the same time.
 
 ---
 

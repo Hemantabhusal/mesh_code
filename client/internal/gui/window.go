@@ -40,29 +40,32 @@ type DirectMessenger interface {
 }
 
 type Window struct {
-	window           fyne.Window
-	identity         *security.Identity
-	service          *chat.Service
-	node             NodeConnector
-	nodeSessionID    string
-	direct           DirectMessenger
-	connectedNodeID  uint16
-	sendInProgress   bool
-	syncInProgress   bool
-	profileDirectory string
-	contacts         []chat.Contact
-	selected         int
-	identityStatus   *widget.Label
-	contactList      *fyne.Container
-	conversation     *fyne.Container
-	conversationView *container.Scroll
-	conversationName *widget.Label
-	composer         *widget.Entry
-	sendButton       *widget.Button
-	status           *widget.Label
-	connectionDot    *canvas.Circle
-	connectionStatus *widget.Label
-	checkButton      *widget.Button
+	window                  fyne.Window
+	identity                *security.Identity
+	service                 *chat.Service
+	node                    NodeConnector
+	nodeSessionID           string
+	direct                  DirectMessenger
+	connectedNodeID         uint16
+	sendInProgress          bool
+	syncInProgress          bool
+	profileDirectory        string
+	contacts                []chat.Contact
+	selected                int
+	identityStatus          *widget.Label
+	contactList             *fyne.Container
+	conversation            *fyne.Container
+	conversationView        *container.Scroll
+	conversationName        *widget.Label
+	composer                *widget.Entry
+	sendButton              *widget.Button
+	status                  *widget.Label
+	connectionDot           *canvas.Circle
+	connectionStatus        *widget.Label
+	checkButton             *widget.Button
+	automaticSyncCancel     context.CancelFunc
+	automaticSyncRetryAfter time.Time
+	automaticSyncStatus     string
 }
 
 func NewWindow(
@@ -81,11 +84,10 @@ func NewWindow(
 	userHash := identity.UserHash()
 	profileName := filepath.Base(filepath.Clean(profileDirectory))
 	identityStatus := widget.NewLabel(fmt.Sprintf(
-		"Profile: %s\nIdentity: %x",
+		"%s\nID %x",
 		profileName,
-		userHash,
+		userHash[:4],
 	))
-	identityStatus.Importance = widget.LowImportance
 	window.SetTitle(fmt.Sprintf("Mesh — %s — %x", profileName, userHash))
 
 	view := &Window{
@@ -113,11 +115,11 @@ func NewWindow(
 	view.composer.OnSubmitted = func(string) { view.sendCurrent() }
 	view.sendButton = widget.NewButtonWithIcon("Send", theme.MailSendIcon(), view.sendCurrent)
 	view.sendButton.Disable()
-	view.checkButton = widget.NewButton("Check messages", view.checkMessages)
+	view.checkButton = widget.NewButtonWithIcon("Sync now", theme.ViewRefreshIcon(), view.checkMessages)
 	view.checkButton.Disable()
 
 	window.SetContent(view.content())
-	window.Resize(fyne.NewSize(1040, 700))
+	window.Resize(fyne.NewSize(1080, 720))
 	view.refreshContactList()
 	if len(view.contacts) > 0 {
 		view.selectContact(0)
@@ -131,10 +133,13 @@ func (w *Window) content() fyne.CanvasObject {
 	showQR := widget.NewButtonWithIcon("My QR", theme.AccountIcon(), w.showOwnQR)
 	tools := container.NewGridWithColumns(2, addContact, showQR)
 
-	brand := widget.NewLabelWithStyle("MESH", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	brand := widget.NewLabelWithStyle("Mesh", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	tagline := widget.NewLabel("Offline LoRa messenger")
+	tagline.Importance = widget.LowImportance
 	contactsTitle := widget.NewLabelWithStyle("Conversations", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	leftHeader := container.NewVBox(
 		brand,
+		tagline,
 		w.identityStatus,
 		tools,
 		widget.NewSeparator(),
@@ -294,22 +299,33 @@ func (w *Window) sendCurrent() {
 }
 
 func (w *Window) checkMessages() {
+	w.startMessageSync(true)
+}
+
+func (w *Window) startMessageSync(manual bool) {
 	if w.syncInProgress {
 		return
 	}
 	if w.direct == nil {
-		w.status.SetText("Direct peer node is not configured.")
+		if manual {
+			w.status.SetText("Direct peer node is not configured.")
+		}
 		return
 	}
 	if w.connectedNodeID == 0 {
-		w.status.SetText("Connect to a node before checking messages.")
+		if manual {
+			w.status.SetText("Connect to a node before checking messages.")
+		}
 		return
 	}
 
 	localNode := w.connectedNodeID
 	w.syncInProgress = true
 	w.checkButton.Disable()
-	w.status.SetText("Checking encrypted messages...")
+	if manual {
+		w.automaticSyncStatus = ""
+		w.status.SetText("Checking encrypted messages...")
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), nodeConnectionTimeout)
 		defer cancel()
@@ -321,20 +337,42 @@ func (w *Window) checkMessages() {
 			}
 			w.refreshConversation()
 			if err != nil {
-				w.status.SetText("Check messages failed: " + err.Error())
+				if manual {
+					w.status.SetText("Check messages failed: " + err.Error())
+					return
+				}
+				w.automaticSyncRetryAfter = time.Now().Add(automaticSyncFailureBackoff)
+				w.automaticSyncStatus = "Automatic sync paused: " + err.Error()
+				w.status.SetText(w.automaticSyncStatus)
 				return
 			}
-			w.status.SetText(fmt.Sprintf(
-				"Checked messages: %d received, %d duplicate, %d rejected, "+
-					"%d acknowledgements sent, %d delivery confirmed.",
-				result.Received,
-				result.Duplicates,
-				result.Rejected,
-				result.AcknowledgementsSent,
-				result.DeliveriesConfirmed,
-			))
+			w.automaticSyncRetryAfter = time.Time{}
+			if w.automaticSyncStatus != "" && w.status.Text == w.automaticSyncStatus {
+				w.status.SetText("")
+			}
+			w.automaticSyncStatus = ""
+			if manual || syncResultHasActivity(result) {
+				w.status.SetText(formatSyncResult(result))
+			}
 		})
 	}()
+}
+
+func syncResultHasActivity(result chat.SyncResult) bool {
+	return result.Received != 0 || result.Duplicates != 0 || result.Rejected != 0 ||
+		result.AcknowledgementsSent != 0 || result.DeliveriesConfirmed != 0
+}
+
+func formatSyncResult(result chat.SyncResult) string {
+	return fmt.Sprintf(
+		"Checked messages: %d received, %d duplicate, %d rejected, "+
+			"%d acknowledgements sent, %d delivery confirmed.",
+		result.Received,
+		result.Duplicates,
+		result.Rejected,
+		result.AcknowledgementsSent,
+		result.DeliveriesConfirmed,
+	)
 }
 
 func (w *Window) refreshConversation() {
@@ -358,17 +396,33 @@ func (w *Window) refreshConversation() {
 func messageBubble(message history.Message) fyne.CanvasObject {
 	body := widget.NewLabel(message.Body)
 	body.Wrapping = fyne.TextWrapWord
-	state := widget.NewLabel(formatState(message.State))
-	state.Importance = widget.LowImportance
+	state := widget.NewLabel(formatMessageMeta(message))
 
-	card := widget.NewCard("", "", container.NewVBox(body, state))
-	minimumWidth := canvas.NewRectangle(color.Transparent)
-	minimumWidth.SetMinSize(fyne.NewSize(messageBubbleMinimumWidth, 0))
-	bubble := container.NewStack(minimumWidth, card)
+	backgroundColor := theme.Color(theme.ColorNameInputBackground)
+	if message.Direction == history.DirectionOutgoing {
+		backgroundColor = theme.Color(theme.ColorNameSelection)
+	}
+	background := canvas.NewRectangle(backgroundColor)
+	background.CornerRadius = 12
+	background.StrokeColor = theme.Color(theme.ColorNameSeparator)
+	background.StrokeWidth = 1
+	background.SetMinSize(fyne.NewSize(messageBubbleMinimumWidth, 0))
+	bubble := container.NewStack(
+		background,
+		container.NewPadded(container.NewVBox(body, state)),
+	)
 	if message.Direction == history.DirectionOutgoing {
 		return container.NewHBox(layout.NewSpacer(), bubble)
 	}
 	return container.NewHBox(bubble, layout.NewSpacer())
+}
+
+func formatMessageMeta(message history.Message) string {
+	state := formatState(message.State)
+	if message.CreatedAt.IsZero() {
+		return state
+	}
+	return fmt.Sprintf("%s · %s", state, message.CreatedAt.Local().Format("15:04"))
 }
 
 func formatState(state history.State) string {

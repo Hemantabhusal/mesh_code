@@ -68,7 +68,7 @@ func main() {
 			peerNodeID,
 		)
 	}
-	if _, err := gui.NewWindow(
+	view, err := gui.NewWindow(
 		window,
 		client.identity,
 		client.service,
@@ -76,9 +76,12 @@ func main() {
 		nodeClient,
 		clientSessionID,
 		direct,
-	); err != nil {
+	)
+	if err != nil {
 		exitWithError("create desktop window", err)
 	}
+	view.StartAutomaticSync()
+	defer view.StopAutomaticSync()
 	window.ShowAndRun()
 }
 

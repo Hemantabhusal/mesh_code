@@ -19,7 +19,7 @@
 | 1. Wi-Fi AP and local API | Complete | Go client completed status, registration, authenticated send and empty pull against physical Nodes A and Z. |
 | 2. Identity, E2EE and direct messaging | Complete | Twenty A-to-Z decryptions, one reverse message, recipient isolation, size rejection, metadata-only logs and RAM-loss-on-reset passed physically. |
 | 3. Mailbox, ACK and offline queue | Complete | A/Z hardware proved durable offline delivery, destination and sender restart recovery, bounded expiry, authenticated final delivery and terminal cleanup. |
-| 4. Multiple users per node | Not started | Multi-client node behavior is not implemented. |
+| 4. Multiple users per node | Complete | Two independent Linux profiles shared Node Z while a Windows profile used Node A; bidirectional recipient isolation passed physically. |
 | 5. One-hop relay | Algorithm foundation | ETX candidate selection passes host tests; hardware forwarding is not implemented. |
 | 6. Route repair | Algorithm foundation | Candidate selection exists; failure detection and hardware recovery are not integrated. |
 | 7. Evaluation and demo hardening | Not started | Phase 0 measurements exist, but formal scenario evaluation has not started. |
@@ -76,10 +76,10 @@ Nodes A and Z. Relay forwarding and route repair remain later-phase work.
 
 ## Next Milestone
 
-Review the completed Phase 3 boundary, then design Phase 4's bounded two-users-
-per-node behavior before implementing it. The physically verified mapping is
-Node A on `/dev/ttyUSB0` with node ID 1 and Node Z on `/dev/ttyUSB1` with node
-ID 4.
+Phase 4 is complete. Development is intentionally paused before Phase 5; the
+next phase will not begin until its scope is reviewed and explicitly approved.
+The physically verified mapping is Node A on `/dev/ttyUSB0` with node ID 1 and
+Node Z on `/dev/ttyUSB1` with node ID 4.
 
 ## Phase 2 Summary
 
@@ -171,6 +171,32 @@ CUSTODY_ACK prevents unnecessary retry but is not cryptographic delivery proof;
 only DELIVERY_ACK changes user-visible delivery. Queue-full and forged-ACK
 boundaries remain covered by deterministic host tests rather than additional
 physical repetition.
+
+## Phase 4 Summary
+
+**Objective:** Allow two independent client identities to share one Heltec node
+without exposing or removing each other's mailbox packets.
+
+**Implemented boundary:** Firmware maintains a bounded two-client registry and
+separates durable inbox access by authenticated recipient hash. Each desktop
+process uses an independent profile containing its own identity, contacts and
+history. The GUI displays the profile name and full user hash so simultaneously
+running users can be distinguished.
+
+**Physical evidence:**
+
+| Check | Result |
+|---|---|
+| Test topology | One Windows profile through Node A; two Linux profiles simultaneously registered through Node Z |
+| Recipient isolation | Messages addressed to Z1 appeared only in Z1; messages addressed to Z2 appeared only in Z2 |
+| Reverse communication | Both Linux identities sent messages back to the Windows identity through the shared node |
+| Delivery lifecycle | Intended messages were received and their delivery states completed normally |
+| Cross-platform execution | The native Go/Fyne client built and ran on Windows 11 as well as Linux |
+
+**Outcome:** Phase 4 passed its physical exit condition on 2026-07-22. The test
+proves two users can share one node under low traffic. It does not claim a
+simultaneous two-users-on-each-node run, which is unnecessary for the stated
+exit condition.
 
 ## Entry Template
 
