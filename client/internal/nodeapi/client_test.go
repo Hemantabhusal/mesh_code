@@ -18,7 +18,7 @@ func TestClientStatusDecodesNodeState(t *testing.T) {
 			t.Fatalf("request = %s %s, want GET /v1/status", request.Method, request.URL.Path)
 		}
 		writer.Header().Set("Content-Type", "application/json")
-		_, _ = writer.Write([]byte(`{"api_version":1,"firmware_version":"0.3.0-dev","node_id":2,"radio_ready":true,"registered_clients":1,"volatile_queue_depth":0,"volatile_inbox_depth":3}`))
+		_, _ = writer.Write([]byte(`{"api_version":1,"firmware_version":"0.5.0-dev","node_id":2,"radio_ready":true,"registered_clients":1,"persistent_queue_depth":2,"persistent_inbox_depth":3}`))
 	}))
 	defer server.Close()
 
@@ -33,8 +33,8 @@ func TestClientStatusDecodesNodeState(t *testing.T) {
 	if status.APIVersion != 1 || status.NodeID != 2 || !status.RadioReady {
 		t.Fatalf("Status() = %#v", status)
 	}
-	if status.VolatileInboxDepth != 3 {
-		t.Fatalf("VolatileInboxDepth = %d, want 3", status.VolatileInboxDepth)
+	if status.PersistentQueueDepth != 2 || status.PersistentInboxDepth != 3 {
+		t.Fatalf("persistent depths = %d/%d, want 2/3", status.PersistentQueueDepth, status.PersistentInboxDepth)
 	}
 }
 
@@ -110,7 +110,7 @@ func TestClientRegistersAndAuthenticatesPacketOperations(t *testing.T) {
 				t.Fatal("send packet form value differs")
 			}
 			writer.WriteHeader(http.StatusAccepted)
-			_, _ = writer.Write([]byte(`{"status":"accepted_volatile"}`))
+			_, _ = writer.Write([]byte(`{"status":"accepted_durable"}`))
 		case "/v1/pull":
 			if request.Header.Get("Authorization") != "Bearer "+token {
 				t.Fatalf("Authorization = %q", request.Header.Get("Authorization"))
@@ -138,6 +138,130 @@ func TestClientRegistersAndAuthenticatesPacketOperations(t *testing.T) {
 	}
 	if len(packets) != 0 {
 		t.Fatalf("Pull() returned %d packets, want empty", len(packets))
+	}
+}
+
+func TestClientRequiresDurableSendAcceptance(t *testing.T) {
+	const token = "000102030405060708090a0b0c0d0e0f"
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/v1/register":
+			writer.WriteHeader(http.StatusCreated)
+			_, _ = writer.Write([]byte(`{"session_token":"` + token + `"}`))
+		case "/v1/send":
+			writer.WriteHeader(http.StatusAccepted)
+			_, _ = writer.Write([]byte(`{"status":"accepted_volatile"}`))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL, server.Client())
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := client.Register(context.Background(), [8]byte{1}, "durable-test"); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	packet := make([]byte, protocol.HeaderSize)
+	if err := client.Send(context.Background(), packet); err == nil {
+		t.Fatal("Send() accepted a volatile response")
+	}
+}
+
+func TestClientReadsAuthenticatedOutboxStatuses(t *testing.T) {
+	const token = "000102030405060708090a0b0c0d0e0f"
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/v1/register":
+			writer.WriteHeader(http.StatusCreated)
+			_, _ = writer.Write([]byte(`{"session_token":"` + token + `"}`))
+		case "/v1/outbox":
+			if request.Method != http.MethodGet || request.Header.Get("Authorization") != "Bearer "+token {
+				t.Fatalf("outbox request = %s auth=%q", request.Method, request.Header.Get("Authorization"))
+			}
+			_, _ = writer.Write([]byte(`{"messages":[{"message_id":"000102030405060708090a0b0c0d0e0f","state":"waiting_ack"}]}`))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL, server.Client())
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := client.Register(context.Background(), [8]byte{1}, "outbox-test"); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	statuses, err := client.Outbox(context.Background())
+	if err != nil {
+		t.Fatalf("Outbox() error = %v", err)
+	}
+	if len(statuses) != 1 || statuses[0].MessageID != "000102030405060708090a0b0c0d0e0f" || statuses[0].State != TransportWaitingAck {
+		t.Fatalf("Outbox() = %#v", statuses)
+	}
+}
+
+func TestClientAcknowledgesPulledPacketAndConfirmsDelivery(t *testing.T) {
+	const token = "000102030405060708090a0b0c0d0e0f"
+	header := protocol.Header{
+		Version:    protocol.Version2,
+		Type:       protocol.PacketTypeData,
+		TTL:        1,
+		SourceNode: 1,
+		MessageID:  protocol.MessageID{0x42},
+	}
+	requests := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/v1/register":
+			writer.WriteHeader(http.StatusCreated)
+			_, _ = writer.Write([]byte(`{"session_token":"` + token + `"}`))
+		case "/v1/pull/ack":
+			if err := request.ParseForm(); err != nil {
+				t.Fatalf("ParseForm() error = %v", err)
+			}
+			if request.Header.Get("Authorization") != "Bearer "+token ||
+				request.Form.Get("packet_type") != "1" ||
+				request.Form.Get("source_node") != "1" ||
+				request.Form.Get("message_id") != "42000000000000000000000000000000" {
+				t.Fatalf("pull ACK form = %#v", request.Form)
+			}
+			requests <- request.URL.Path
+			writer.WriteHeader(http.StatusNoContent)
+		case "/v1/delivery/confirm":
+			if err := request.ParseForm(); err != nil {
+				t.Fatalf("ParseForm() error = %v", err)
+			}
+			if request.Form.Get("message_id") != "42000000000000000000000000000000" {
+				t.Fatalf("confirm form = %#v", request.Form)
+			}
+			requests <- request.URL.Path
+			writer.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL, server.Client())
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := client.Register(context.Background(), [8]byte{1}, "ack-test"); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	if err := client.AcknowledgePulled(context.Background(), header); err != nil {
+		t.Fatalf("AcknowledgePulled() error = %v", err)
+	}
+	if err := client.ConfirmDelivery(context.Background(), header.MessageID); err != nil {
+		t.Fatalf("ConfirmDelivery() error = %v", err)
+	}
+	close(requests)
+	if len(requests) != 2 {
+		t.Fatalf("request count = %d, want 2", len(requests))
 	}
 }
 

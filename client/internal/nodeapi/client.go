@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,13 +26,29 @@ const (
 var ErrNotRegistered = errors.New("client is not registered with the node")
 
 type Status struct {
-	APIVersion         int    `json:"api_version"`
-	FirmwareVersion    string `json:"firmware_version"`
-	NodeID             uint16 `json:"node_id"`
-	RadioReady         bool   `json:"radio_ready"`
-	RegisteredClients  int    `json:"registered_clients"`
-	VolatileQueueDepth int    `json:"volatile_queue_depth"`
-	VolatileInboxDepth int    `json:"volatile_inbox_depth"`
+	APIVersion           int    `json:"api_version"`
+	FirmwareVersion      string `json:"firmware_version"`
+	NodeID               uint16 `json:"node_id"`
+	RadioReady           bool   `json:"radio_ready"`
+	RegisteredClients    int    `json:"registered_clients"`
+	VolatileQueueDepth   int    `json:"volatile_queue_depth"`
+	VolatileInboxDepth   int    `json:"volatile_inbox_depth"`
+	PersistentQueueDepth int    `json:"persistent_queue_depth"`
+	PersistentInboxDepth int    `json:"persistent_inbox_depth"`
+}
+
+type TransportState string
+
+const (
+	TransportQueued       TransportState = "queued"
+	TransportTransmitting TransportState = "transmitting"
+	TransportWaitingAck   TransportState = "waiting_ack"
+	TransportExpired      TransportState = "expired"
+)
+
+type OutboxStatus struct {
+	MessageID string         `json:"message_id"`
+	State     TransportState `json:"state"`
 }
 
 type Error struct {
@@ -168,6 +185,15 @@ func (c *Client) Send(ctx context.Context, packet []byte) error {
 	if response.StatusCode != http.StatusAccepted {
 		return responseError(response.StatusCode, body)
 	}
+	var accepted struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(body, &accepted); err != nil {
+		return fmt.Errorf("decode node send response: %w", err)
+	}
+	if accepted.Status != "accepted_durable" {
+		return fmt.Errorf("node did not confirm durable acceptance")
+	}
 	return nil
 }
 
@@ -205,6 +231,101 @@ func (c *Client) Pull(ctx context.Context) ([][]byte, error) {
 		packets = append(packets, packet)
 	}
 	return packets, nil
+}
+
+func (c *Client) Outbox(ctx context.Context) ([]OutboxStatus, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/outbox", nil)
+	if err != nil {
+		return nil, fmt.Errorf("create outbox request: %w", err)
+	}
+	if err := c.authorize(request); err != nil {
+		return nil, err
+	}
+	response, body, err := c.do(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, responseError(response.StatusCode, body)
+	}
+	var decoded struct {
+		Messages []OutboxStatus `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return nil, fmt.Errorf("decode outbox response: %w", err)
+	}
+	if len(decoded.Messages) > 16 {
+		return nil, fmt.Errorf("node returned too many outbox statuses")
+	}
+	for _, status := range decoded.Messages {
+		messageID, err := hex.DecodeString(status.MessageID)
+		if err != nil || len(messageID) != len(protocol.MessageID{}) || !validTransportState(status.State) {
+			return nil, fmt.Errorf("node returned an invalid outbox status")
+		}
+	}
+	return decoded.Messages, nil
+}
+
+func (c *Client) AcknowledgePulled(ctx context.Context, header protocol.Header) error {
+	if header.SourceNode == 0 || emptyMessageID(header.MessageID) ||
+		(header.Type != protocol.PacketTypeData && header.Type != protocol.PacketTypeDeliveryAck) {
+		return fmt.Errorf("invalid pulled packet header")
+	}
+	form := url.Values{
+		"packet_type": {strconv.FormatUint(uint64(header.Type), 10)},
+		"source_node": {strconv.FormatUint(uint64(header.SourceNode), 10)},
+		"message_id":  {hex.EncodeToString(header.MessageID[:])},
+	}
+	return c.postAuthorizedNoContent(ctx, "/v1/pull/ack", form)
+}
+
+func (c *Client) ConfirmDelivery(ctx context.Context, messageID protocol.MessageID) error {
+	if emptyMessageID(messageID) {
+		return fmt.Errorf("message ID cannot be empty")
+	}
+	form := url.Values{"message_id": {hex.EncodeToString(messageID[:])}}
+	return c.postAuthorizedNoContent(ctx, "/v1/delivery/confirm", form)
+}
+
+func (c *Client) postAuthorizedNoContent(ctx context.Context, path string, form url.Values) error {
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		c.baseURL+path,
+		strings.NewReader(form.Encode()),
+	)
+	if err != nil {
+		return fmt.Errorf("create node request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if err := c.authorize(request); err != nil {
+		return err
+	}
+	response, body, err := c.do(request)
+	if err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusNoContent {
+		return responseError(response.StatusCode, body)
+	}
+	return nil
+}
+
+func validTransportState(state TransportState) bool {
+	switch state {
+	case TransportQueued, TransportTransmitting, TransportWaitingAck, TransportExpired:
+		return true
+	default:
+		return false
+	}
+}
+
+func emptyMessageID(messageID protocol.MessageID) bool {
+	var combined byte
+	for _, value := range messageID {
+		combined |= value
+	}
+	return combined == 0
 }
 
 func (c *Client) authorize(request *http.Request) error {
