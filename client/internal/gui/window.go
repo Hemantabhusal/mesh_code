@@ -41,6 +41,9 @@ type DirectMessenger interface {
 
 type Window struct {
 	window                  fyne.Window
+	application             fyne.App
+	appearance              appearanceMode
+	appearanceButton        *widget.Button
 	identity                *security.Identity
 	service                 *chat.Service
 	node                    NodeConnector
@@ -77,6 +80,8 @@ func NewWindow(
 	nodeSessionID string,
 	direct DirectMessenger,
 ) (*Window, error) {
+	application := fyne.CurrentApp()
+	appearance := restoreAppearance(application)
 	contacts, err := service.Contacts()
 	if err != nil {
 		return nil, err
@@ -92,6 +97,8 @@ func NewWindow(
 
 	view := &Window{
 		window:           window,
+		application:      application,
+		appearance:       appearance,
 		identity:         identity,
 		service:          service,
 		node:             node,
@@ -117,6 +124,7 @@ func NewWindow(
 	view.sendButton.Disable()
 	view.checkButton = widget.NewButtonWithIcon("Sync now", theme.ViewRefreshIcon(), view.checkMessages)
 	view.checkButton.Disable()
+	view.appearanceButton = widget.NewButtonWithIcon("", theme.ColorPaletteIcon(), view.toggleAppearance)
 
 	window.SetContent(view.content())
 	window.Resize(fyne.NewSize(1080, 720))
@@ -137,10 +145,11 @@ func (w *Window) content() fyne.CanvasObject {
 	tagline := widget.NewLabel("Offline LoRa messenger")
 	tagline.Importance = widget.LowImportance
 	contactsTitle := widget.NewLabelWithStyle("Conversations", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	identityRow := container.NewBorder(nil, nil, nil, w.appearanceButton, w.identityStatus)
 	leftHeader := container.NewVBox(
 		brand,
 		tagline,
-		w.identityStatus,
+		identityRow,
 		tools,
 		widget.NewSeparator(),
 		contactsTitle,

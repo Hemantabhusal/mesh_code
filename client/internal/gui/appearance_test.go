@@ -1,0 +1,64 @@
+package gui
+
+import (
+	"testing"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
+)
+
+func TestRestoreAppearanceUsesSavedMode(t *testing.T) {
+	application := test.NewApp()
+	defer application.Quit()
+	application.Preferences().SetString(appearancePreferenceKey, string(appearanceDark))
+
+	mode := restoreAppearance(application)
+	if mode != appearanceDark {
+		t.Fatalf("restoreAppearance() = %q, want %q", mode, appearanceDark)
+	}
+	assertThemeColorMatchesVariant(t, application, theme.VariantDark)
+}
+
+func TestWindowToggleAppearanceSwitchesAndPersistsMode(t *testing.T) {
+	application := test.NewApp()
+	defer application.Quit()
+	applyAppearance(application, appearanceLight, false)
+	view := &Window{
+		application:      application,
+		appearance:       appearanceLight,
+		appearanceButton: widget.NewButton("", nil),
+	}
+
+	view.toggleAppearance()
+	if view.appearance != appearanceDark {
+		t.Fatalf("appearance = %q, want %q", view.appearance, appearanceDark)
+	}
+	if got := application.Preferences().String(appearancePreferenceKey); got != string(appearanceDark) {
+		t.Fatalf("saved appearance = %q, want %q", got, appearanceDark)
+	}
+	if view.appearanceButton.Text != "" {
+		t.Fatalf("button text = %q, want icon-only button", view.appearanceButton.Text)
+	}
+	assertThemeColorMatchesVariant(t, application, theme.VariantDark)
+
+	view.toggleAppearance()
+	if view.appearance != appearanceLight || view.appearanceButton.Text != "" {
+		t.Fatalf("second toggle = %q / button text %q", view.appearance, view.appearanceButton.Text)
+	}
+	assertThemeColorMatchesVariant(t, application, theme.VariantLight)
+}
+
+func assertThemeColorMatchesVariant(
+	t *testing.T,
+	application fyne.App,
+	want fyne.ThemeVariant,
+) {
+	t.Helper()
+	got := application.Settings().Theme().Color(theme.ColorNameBackground, theme.VariantLight)
+	expected := theme.DefaultTheme().Color(theme.ColorNameBackground, want)
+	if got != expected {
+		t.Fatalf("background color = %v, want %v", got, expected)
+	}
+}
