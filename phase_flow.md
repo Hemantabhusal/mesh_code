@@ -402,6 +402,14 @@ Phase 2 is complete when direct encrypted messaging works repeatedly between two
 
 ## 6. Phase 3 - Mailbox, ACK, And Offline Queue
 
+**Status:** Software implementation complete on 2026-07-22; physical acceptance pending.
+
+The implemented design uses a bounded, versioned LittleFS snapshot rather than
+one file per message. Retry deadlines are monotonic within a boot; after a
+restart, pending records become immediately eligible while the persisted
+attempt count remains. This avoids pretending that an offline ESP32 has a
+trusted wall clock.
+
 ### 6.1 Goal
 
 Add a persistent sender-node delivery queue, destination mailbox behavior, authenticated DELIVERY_ACK, and visible delivery state in the native client.
@@ -444,8 +452,8 @@ Add a persistent sender-node delivery queue, destination mailbox behavior, authe
 ### 6.5 ACK Tasks
 
 ```text
-- use the shared HOP_ACK and DELIVERY_ACK packet type codes
-- keep HOP_ACK optional
+- use CUSTODY_ACK for durable node-to-node custody
+- keep CUSTODY_ACK separate from final user delivery evidence
 - generate DELIVERY_ACK only from recipient Go client
 - authenticate DELIVERY_ACK
 - verify DELIVERY_ACK on sender Go client
@@ -457,12 +465,12 @@ Add a persistent sender-node delivery queue, destination mailbox behavior, authe
 ### 6.6 Offline Test Flow
 
 ```text
-1. Client B disconnects from Heltec B.
+1. Client Z disconnects from Heltec Z.
 2. Client A encrypts a message and submits it to Heltec A.
 3. Heltec A stores the encrypted packet and confirms queue acceptance.
 4. Client A may disconnect while Heltec A continues route checks and retries.
-5. Heltec B stores the packet in B's mailbox when it reaches the destination.
-6. Client B reconnects, pulls the packet, decrypts it, and returns authenticated DELIVERY_ACK.
+5. Heltec Z stores the packet in Z's mailbox when it reaches the destination.
+6. Client Z reconnects, pulls the packet, decrypts it, and returns authenticated DELIVERY_ACK.
 7. Heltec A removes the packet from its active retry queue after the valid acknowledgement arrives.
 8. Client A synchronizes the final delivery state when it is connected again.
 ```
@@ -473,7 +481,7 @@ Add a persistent sender-node delivery queue, destination mailbox behavior, authe
 - recipient disconnected delivery test
 - sender disconnected automatic-retry test
 - sender queue restart-recovery test
-- mailbox expiry test
+- bounded retry expiry test
 - queue_full rejection test
 - authenticated DELIVERY_ACK verification test
 - forged/invalid DELIVERY_ACK rejection test

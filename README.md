@@ -29,16 +29,22 @@ protocol/    Language-independent packet specification
 - Direct Version 2 DATA packet construction with a versioned 100-byte text
   envelope and authenticated HPKE protection in the client.
 - Direct LoRa forwarding with CAD/backoff and metadata-only serial logs.
-- An authenticated, recipient-separated RAM inbox with manual GUI message pull.
+- Bounded LittleFS-backed sender queues and recipient-separated inboxes that
+  survive restart, retry automatically, and use non-destructive client pulls.
+- Node-level custody acknowledgements plus HPKE-authenticated client delivery
+  acknowledgements; only the latter can produce the visible `delivered` state.
 
 Phase 2 passed its physical acceptance run on logical Nodes A and Z: 20 direct
 A-to-Z messages and one reverse message were received and decrypted, the
 message-size and recipient checks passed, serial output remained metadata-only,
-and reset cleared the volatile inbox as designed. A successfully submitted GUI
-message becomes `queued_on_node`, which means only that the node accepted it
-into volatile RAM;
-it does not mean radio or recipient delivery. Persistent node queues,
-acknowledgements, relay forwarding, and route repair remain later-phase work.
+and reset cleared the volatile inbox as designed.
+
+Phase 3 is implemented and host/build verified, but its physical acceptance is
+pending. A successful Phase 3 submission becomes `queued_on_node` only after
+the local node reports durable LittleFS acceptance. That still does not mean
+recipient delivery: the GUI shows `delivered` only after verifying the
+recipient client's authenticated acknowledgement. Relay forwarding and route
+repair remain later-phase work.
 
 ## Requirements
 
@@ -55,7 +61,7 @@ Run the desktop client:
 make gui
 ```
 
-For the two-node Phase 2 test, use separate client profiles and configure the
+For direct two-node testing, use separate client profiles and configure the
 other node as the direct peer. From the repository root, launch the Node A user
 while connected to `MeshNode-1` with:
 
@@ -167,28 +173,35 @@ Open the serial console when diagnostics are needed:
 make firmware-monitor PORT=<serial-port>
 ```
 
-## Local API And Phase 2 Volatile Boundary
+## Local API And Phase 3 Durable Boundary
 
 The development firmware creates a WPA2 access point named `MeshNode-<node-id>`.
 The current development password is `mesh-phase1`, and the node API uses the
 default ESP32 AP address `http://192.168.4.1`.
 
 The native client reads an optional `MESH_NODE_URL` environment variable and
-uses the default address when it is unset. Phase 1 exposes:
+uses the default address when it is unset. Local API v2 exposes:
 
 ```text
 GET  /v1/status
 POST /v1/register
 POST /v1/send
 GET  /v1/pull
+POST /v1/pull/ack
+GET  /v1/outbox
+POST /v1/delivery/confirm
 ```
 
-`POST /v1/send` reports `accepted_volatile`; it does not mean durable custody,
-radio delivery, or end-user delivery. The GUI represents this as
-`queued_on_node`. The outbound queue and destination inbox are RAM-only and are
-lost on reset. `GET /v1/pull` destructively returns up to four ciphertext
-packets belonging to the authenticated user. LittleFS persistence, retry,
-acknowledgements, and durable offline custody belong to Phase 3.
+`POST /v1/send` reports `accepted_durable` only after the opaque packet is in a
+bounded LittleFS snapshot. The node retries without a connected client and the
+destination stores received ciphertext durably. `GET /v1/pull` returns up to
+four packets without removing them; the authenticated client removes each one
+through `/v1/pull/ack` after processing it. `/v1/outbox` synchronizes transport
+states after reconnect, while `/v1/delivery/confirm` removes the original DATA
+record only after the sender client verifies the HPKE-protected DELIVERY_ACK.
+
+Durable acceptance is local custody, not final delivery. A packet can still
+expire after bounded retries or be rejected when a queue is full.
 
 After flashing a node and connecting the laptop to its access point, run the
 opt-in physical API check with:

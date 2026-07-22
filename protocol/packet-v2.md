@@ -54,3 +54,20 @@ The HPKE nonce is derived internally and is not transmitted. Total cryptographic
 The HPKE setup context binds the protocol version, packet type, sender hash, and recipient hash. Associated data authenticates the version, packet type, source node, destination node, message ID, sender hash, recipient hash, and payload length.
 
 Flags, TTL, and next-hop node are deliberately excluded from associated data because a relay may update them. Relays can therefore forward a packet without invalidating endpoint authentication, but changing an endpoint identity, destination, message ID, declared payload length, or ciphertext causes decryption to fail.
+
+## Phase 3 Acknowledgements
+
+`DELIVERY_ACK` (`0x06`) is created by the recipient Go client after it decrypts
+and stores a DATA message. Its HPKE plaintext is 26 bytes: inner version (1),
+content type (1), delivery timestamp in Unix milliseconds (8), and the original
+message ID (16). The ACK reuses that message ID and reverses the DATA packet's
+node IDs and user hashes. The sender client accepts final delivery only after
+HPKE authentication, envelope validation, and matching the message to its local
+outgoing history.
+
+`CUSTODY_ACK` (`0x08`) is a header-only node transport packet with no payload.
+It reverses the stored DATA or DELIVERY_ACK endpoints and repeats the message
+ID. It tells the source node to stop retrying a packet that the destination
+stored durably. It is not end-user delivery evidence and cannot set the GUI to
+`delivered`. A duplicate durable packet causes custody to be sent again; ACK
+packets do not recursively generate delivery ACKs.
