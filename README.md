@@ -118,6 +118,48 @@ MESH_DIRECT_PEER_NODE_ID=4 \
 go run -tags migrated_fynedo ./cmd/mesh-gui
 ```
 
+## Phase 4 Two-Laptop Profiles
+
+Phase 4 uses two GUI processes on each laptop. Each process must have a unique
+absolute profile directory; otherwise the processes would share one identity,
+contact list, and history database. The GUI displays the profile name and full
+user hash in the left panel so the windows can be distinguished.
+
+On the Linux laptop connected to `MeshNode-1`, open two terminals at the
+repository root:
+
+```bash
+MESH_PROFILE_DIR="$HOME/.config/mesh-client-a1" \
+MESH_DIRECT_PEER_NODE_ID=4 \
+make gui
+```
+
+```bash
+MESH_PROFILE_DIR="$HOME/.config/mesh-client-a2" \
+MESH_DIRECT_PEER_NODE_ID=4 \
+make gui
+```
+
+On the Windows laptop connected to `MeshNode-4`, open two PowerShell windows
+in the repository's `client` directory:
+
+```powershell
+$env:MESH_PROFILE_DIR = "$env:APPDATA\mesh-client-z1"
+$env:MESH_DIRECT_PEER_NODE_ID = "1"
+go run -tags migrated_fynedo ./cmd/mesh-gui
+```
+
+```powershell
+$env:MESH_PROFILE_DIR = "$env:APPDATA\mesh-client-z2"
+$env:MESH_DIRECT_PEER_NODE_ID = "1"
+go run -tags migrated_fynedo ./cmd/mesh-gui
+```
+
+Exchange contacts only between the intended pairs (`A1`/`Z1` and `A2`/`Z2`).
+Phase 4 physical acceptance requires both pairs to exchange messages while
+each destination profile sees only its own ciphertext and both sender
+histories eventually show `Delivered`.
+
 The database contains friendly contact names and local chat history. Public contact cards are stored beside it in `contacts.json`, while the private identity remains in the same protected client profile. These files should not be shared or committed.
 
 Each client profile represents one user identity. Contact names are private local aliases keyed by the contact's user hash; they are not transmitted over LoRa or stored by a node. Phase 2 testing uses one client identity per node. Multiple users sharing one node are not claimed until Phase 4.

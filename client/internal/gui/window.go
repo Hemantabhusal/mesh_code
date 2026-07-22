@@ -52,6 +52,7 @@ type Window struct {
 	profileDirectory string
 	contacts         []chat.Contact
 	selected         int
+	identityStatus   *widget.Label
 	contactList      *fyne.Container
 	conversation     *fyne.Container
 	conversationView *container.Scroll
@@ -77,6 +78,15 @@ func NewWindow(
 	if err != nil {
 		return nil, err
 	}
+	userHash := identity.UserHash()
+	profileName := filepath.Base(filepath.Clean(profileDirectory))
+	identityStatus := widget.NewLabel(fmt.Sprintf(
+		"Profile: %s\nIdentity: %x",
+		profileName,
+		userHash,
+	))
+	identityStatus.Importance = widget.LowImportance
+	window.SetTitle(fmt.Sprintf("Mesh — %s — %x", profileName, userHash))
 
 	view := &Window{
 		window:           window,
@@ -88,6 +98,7 @@ func NewWindow(
 		profileDirectory: profileDirectory,
 		contacts:         contacts,
 		selected:         -1,
+		identityStatus:   identityStatus,
 		contactList:      container.NewVBox(),
 		conversation:     container.NewVBox(),
 		conversationName: widget.NewLabelWithStyle("No conversation selected", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
@@ -122,7 +133,13 @@ func (w *Window) content() fyne.CanvasObject {
 
 	brand := widget.NewLabelWithStyle("MESH", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	contactsTitle := widget.NewLabelWithStyle("Conversations", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	leftHeader := container.NewVBox(brand, tools, widget.NewSeparator(), contactsTitle)
+	leftHeader := container.NewVBox(
+		brand,
+		w.identityStatus,
+		tools,
+		widget.NewSeparator(),
+		contactsTitle,
+	)
 	leftScroll := container.NewVScroll(w.contactList)
 	leftPanel := container.NewBorder(leftHeader, nil, nil, nil, leftScroll)
 	leftSize := canvas.NewRectangle(color.Transparent)

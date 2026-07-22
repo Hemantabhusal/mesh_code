@@ -87,6 +87,23 @@ func TestOpenClientCreatesStableLocalProfile(t *testing.T) {
 	}
 }
 
+func TestOpenClientKeepsDistinctProfilesIsolated(t *testing.T) {
+	first, err := openClient(filepath.Join(t.TempDir(), "client-a1"))
+	if err != nil {
+		t.Fatalf("openClient(first) error = %v", err)
+	}
+	defer first.Close()
+	second, err := openClient(filepath.Join(t.TempDir(), "client-a2"))
+	if err != nil {
+		t.Fatalf("openClient(second) error = %v", err)
+	}
+	defer second.Close()
+
+	if first.identity.UserHash() == second.identity.UserHash() {
+		t.Fatal("distinct profile directories shared one identity")
+	}
+}
+
 func TestNodeConnectionConfiguration(t *testing.T) {
 	t.Setenv(nodeURLEnvironment, "")
 	if got := configuredNodeURL(); got != defaultNodeURL {

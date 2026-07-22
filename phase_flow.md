@@ -507,6 +507,14 @@ nodes finished with persistent queue and inbox depths of zero.
 
 ## 7. Phase 4 - Two Users Per Node
 
+**Status:** Implementation ready; two-laptop physical acceptance pending.
+
+The firmware already has a two-client registry, sender-owned outbox access,
+recipient-separated inbox access, and one serialized radio queue. The desktop
+client now displays its profile name and full user hash. Host tests cover
+session replacement, registry capacity, two-user submission ordering, profile
+identity separation, and protection against cross-user inbox removal.
+
 ### 7.1 Goal
 
 Demonstrate that one Heltec node can serve up to two nearby native Go clients under low traffic.
@@ -545,20 +553,20 @@ Node A:
 - Client A1
 - Client A2
 
-Node B:
-- Client B1
-- Client B2
+Node Z:
+- Client Z1
+- Client Z2
 ```
 
 ### 7.6 Tests
 
 ```text
-- A1 sends to B1
-- A2 sends to B2
+- A1 sends to Z1
+- A2 sends to Z2
 - A1 and A2 submit messages close together
 - Heltec serializes LoRa packets
-- B1 does not receive B2's packet
-- B2 does not receive B1's packet
+- Z1 does not receive Z2's packet
+- Z2 does not receive Z1's packet
 - delivery states remain correct
 ```
 

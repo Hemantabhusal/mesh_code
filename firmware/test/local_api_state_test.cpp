@@ -23,6 +23,7 @@ using UserHash = std::array<std::uint8_t, 8>;
 
 constexpr UserHash kUserA{0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17};
 constexpr UserHash kUserB{0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27};
+constexpr UserHash kUserC{0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37};
 constexpr SessionToken kTokenA{{
     0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
     0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
@@ -34,6 +35,10 @@ constexpr SessionToken kTokenB{{
 constexpr SessionToken kReplacementToken{{
     0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
     0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40,
+}};
+constexpr SessionToken kTokenC{{
+    0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
+    0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f, 0x50,
 }};
 
 struct PacketFields {
@@ -416,6 +421,7 @@ int main() {
         assert(state.register_client(kUserA, kTokenA));
         assert(state.register_client(kUserB, kTokenB));
         assert(state.registered_count() == mesh::local_api::kMaximumRegisteredClients);
+        assert(!state.register_client(kUserC, kTokenC));
 
         std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
         const auto length = make_packet(PacketFields{}, packet);
@@ -430,6 +436,29 @@ int main() {
         std::array<std::uint8_t, mesh::protocol::kMaxPacketSize + 1> oversized{};
         assert(state.submit(kTokenA, oversized.data(), oversized.size()) ==
                SubmitResult::InvalidPacket);
+
+        auto fields = PacketFields{};
+        const auto user_a_length = make_packet(fields, packet, 0xa2);
+        assert(state.submit(kTokenA, packet.data(), user_a_length) ==
+               SubmitResult::Accepted);
+
+        fields.sender = kUserB;
+        fields.recipient = kUserA;
+        const auto user_b_length = make_packet(fields, packet, 0xb2);
+        assert(state.submit(kTokenB, packet.data(), user_b_length) ==
+               SubmitResult::Accepted);
+        assert(state.queued_count() == 2);
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> due{};
+        std::size_t due_length = 0;
+        assert(state.next_outbound(0, due.data(), due.size(), due_length));
+        assert(due[mesh::protocol::kHeaderSize] == 0xa2);
+        mesh::local_api::MessageId user_a_id{};
+        user_a_id[0] = 0xa2;
+        assert(state.record_outbound_attempt(
+            mesh::protocol::PacketType::Data, user_a_id, 0, true, 0));
+        assert(state.next_outbound(0, due.data(), due.size(), due_length));
+        assert(due[mesh::protocol::kHeaderSize] == 0xb2);
     }
 
     {
@@ -541,6 +570,22 @@ int main() {
         assert(destination.accept_inbound(packet.data(), user_b_length) ==
                InboxResult::Accepted);
 
+        mesh::local_api::MessageId user_a_id{};
+        user_a_id[0] = 0xa1;
+        mesh::local_api::MessageId user_b_id{};
+        user_b_id[0] = 0xb1;
+        assert(destination.acknowledge_inbound(
+                   kTokenB,
+                   mesh::protocol::PacketType::Data,
+                   1,
+                   user_a_id) == RemoveResult::NotFound);
+        assert(destination.acknowledge_inbound(
+                   kTokenA,
+                   mesh::protocol::PacketType::Data,
+                   1,
+                   user_b_id) == RemoveResult::NotFound);
+        assert(destination.inbox_count() == 2);
+
         std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> pulled{};
         std::size_t pulled_length = 0;
         assert(destination.read_inbound(
@@ -549,6 +594,20 @@ int main() {
         assert(destination.read_inbound(
             kTokenA, 0, pulled.data(), pulled.size(), pulled_length));
         assert(pulled[mesh::protocol::kHeaderSize] == 0xa1);
+        assert(destination.acknowledge_inbound(
+                   kTokenA,
+                   mesh::protocol::PacketType::Data,
+                   1,
+                   user_a_id) == RemoveResult::Removed);
+        assert(destination.read_inbound(
+            kTokenB, 0, pulled.data(), pulled.size(), pulled_length));
+        assert(pulled[mesh::protocol::kHeaderSize] == 0xb1);
+        assert(destination.acknowledge_inbound(
+                   kTokenB,
+                   mesh::protocol::PacketType::Data,
+                   1,
+                   user_b_id) == RemoveResult::Removed);
+        assert(destination.inbox_count() == 0);
     }
 
     {

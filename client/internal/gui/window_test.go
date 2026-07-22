@@ -2,7 +2,9 @@ package gui
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +81,48 @@ func (f *fakeNodeConnector) Register(
 	f.registered = true
 	f.registeredID = sessionID
 	return f.registerError
+}
+
+func TestWindowShowsCurrentProfileAndIdentity(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "client-a1")
+	historyStore, err := history.Open(directory)
+	if err != nil {
+		t.Fatalf("history.Open() error = %v", err)
+	}
+	defer historyStore.Close()
+	identity, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity() error = %v", err)
+	}
+
+	application := test.NewApp()
+	defer application.Quit()
+	fyneWindow := application.NewWindow("Mesh")
+	view, err := NewWindow(
+		fyneWindow,
+		identity,
+		chat.NewService(contact.NewStore(directory), historyStore),
+		directory,
+		nil,
+		"",
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("NewWindow() error = %v", err)
+	}
+	userHash := identity.UserHash()
+	want := "Profile: client-a1\nIdentity: " + hex.EncodeToString(userHash[:])
+	if view.identityStatus == nil || view.identityStatus.Text != want {
+		t.Fatalf("identity status = %#v, want %q", view.identityStatus, want)
+	}
+	titledWindow, ok := fyneWindow.(interface{ Title() string })
+	if !ok {
+		t.Fatal("test window does not expose its title")
+	}
+	wantTitle := "Mesh — client-a1 — " + hex.EncodeToString(userHash[:])
+	if titledWindow.Title() != wantTitle {
+		t.Fatalf("window title = %q, want %q", titledWindow.Title(), wantTitle)
+	}
 }
 
 func TestWindowRequiresDirectConfigurationBeforeSending(t *testing.T) {
