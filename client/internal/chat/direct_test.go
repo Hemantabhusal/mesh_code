@@ -197,7 +197,7 @@ func TestDirectServiceRejectsPacketForWrongRecipient(t *testing.T) {
 	}
 }
 
-func TestDirectServiceKeepsOutgoingWaitingWhenNodeRejects(t *testing.T) {
+func TestDirectServiceMarksOutgoingFailedWhenNodeRejects(t *testing.T) {
 	_, recipient, senderService, _, senderHistory, recipientHistory, node := newDirectPair(t)
 	defer senderHistory.Close()
 	defer recipientHistory.Close()
@@ -212,15 +212,15 @@ func TestDirectServiceKeepsOutgoingWaitingWhenNodeRejects(t *testing.T) {
 	if err == nil {
 		t.Fatal("Send() succeeded despite node rejection")
 	}
-	if outgoing.State != history.StateWaitingForNode {
-		t.Fatalf("outgoing state = %q, want waiting", outgoing.State)
+	if outgoing.State != history.StateFailed {
+		t.Fatalf("outgoing state = %q, want failed", outgoing.State)
 	}
 
 	messages, loadErr := senderHistory.Messages(outgoing.PeerHash)
 	if loadErr != nil {
 		t.Fatalf("Messages() error = %v", loadErr)
 	}
-	if len(messages) != 1 || messages[0].State != history.StateWaitingForNode {
+	if len(messages) != 1 || messages[0].State != history.StateFailed {
 		t.Fatalf("stored outgoing messages = %#v", messages)
 	}
 }

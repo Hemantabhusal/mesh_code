@@ -21,8 +21,8 @@ func TestStorePersistsContactNameAndOutgoingMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddOutgoing() error = %v", err)
 	}
-	if want.State != StateWaitingForNode {
-		t.Fatalf("message state = %q, want %q", want.State, StateWaitingForNode)
+	if want.State != StateSubmitting {
+		t.Fatalf("message state = %q, want %q", want.State, StateSubmitting)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
@@ -114,14 +114,14 @@ func TestUpdateOutgoingStateRequiresExpectedState(t *testing.T) {
 	}
 	if err := store.UpdateOutgoingState(
 		message.ID,
-		StateWaitingForNode,
+		StateSubmitting,
 		StateQueuedOnNode,
 	); err != nil {
 		t.Fatalf("UpdateOutgoingState() error = %v", err)
 	}
 	if err := store.UpdateOutgoingState(
 		message.ID,
-		StateWaitingForNode,
+		StateSubmitting,
 		StateQueuedOnNode,
 	); err == nil {
 		t.Fatal("UpdateOutgoingState() accepted a stale expected state")
@@ -133,6 +133,63 @@ func TestUpdateOutgoingStateRequiresExpectedState(t *testing.T) {
 	}
 	if len(messages) != 1 || messages[0].State != StateQueuedOnNode {
 		t.Fatalf("messages = %#v, want one queued message", messages)
+	}
+}
+
+func TestOutgoingPhase3StateTransitions(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer store.Close()
+
+	message, err := store.AddOutgoing("0011223344556677", "hello")
+	if err != nil {
+		t.Fatalf("AddOutgoing() error = %v", err)
+	}
+	if message.State != StateSubmitting {
+		t.Fatalf("initial state = %q, want %q", message.State, StateSubmitting)
+	}
+
+	states := []State{
+		StateQueuedOnNode,
+		StateTransmitting,
+		StateWaitingAck,
+		StateDelivered,
+	}
+	current := StateSubmitting
+	for _, next := range states {
+		if err := store.UpdateOutgoingState(message.ID, current, next); err != nil {
+			t.Fatalf("transition %q -> %q: %v", current, next, err)
+		}
+		current = next
+	}
+
+	messages, err := store.Messages(message.PeerHash)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 1 || messages[0].State != StateDelivered {
+		t.Fatalf("messages = %#v, want one delivered message", messages)
+	}
+}
+
+func TestOutgoingStateRejectsInvalidTransition(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer store.Close()
+
+	message, err := store.AddOutgoing("0011223344556677", "hello")
+	if err != nil {
+		t.Fatalf("AddOutgoing() error = %v", err)
+	}
+	if err := store.UpdateOutgoingState(message.ID, StateSubmitting, StateDelivered); err == nil {
+		t.Fatal("UpdateOutgoingState() accepted submitting -> delivered")
+	}
+	if err := store.UpdateOutgoingState(message.ID, StateSubmitting, StateExpired); err != nil {
+		t.Fatalf("UpdateOutgoingState() rejected submitting -> expired: %v", err)
 	}
 }
 

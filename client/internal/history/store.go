@@ -30,8 +30,11 @@ const (
 type State string
 
 const (
+	StateSubmitting     State = "submitting"
 	StateWaitingForNode State = "waiting_for_node"
 	StateQueuedOnNode   State = "queued_on_node"
+	StateTransmitting   State = "transmitting"
+	StateWaitingAck     State = "waiting_ack"
 	StateSent           State = "sent"
 	StateDelivered      State = "delivered"
 	StateReceived       State = "received"
@@ -142,7 +145,7 @@ func (s *Store) AddOutgoing(peerHash, body string) (Message, error) {
 		PeerHash:  strings.ToLower(peerHash),
 		Direction: DirectionOutgoing,
 		Body:      body,
-		State:     StateWaitingForNode,
+		State:     StateSubmitting,
 		CreatedAt: time.Now().UTC().Truncate(time.Millisecond),
 	}
 	_, err = s.database.Exec(`
@@ -161,7 +164,8 @@ func (s *Store) UpdateOutgoingState(id string, expected, next State) error {
 	if err := validateMessageID(id); err != nil {
 		return err
 	}
-	if !validState(expected) || !validState(next) || expected == next {
+	if !validState(expected) || !validState(next) || expected == next ||
+		!validOutgoingTransition(expected, next) {
 		return fmt.Errorf("invalid message state transition from %q to %q", expected, next)
 	}
 	result, err := s.database.Exec(`
@@ -319,14 +323,34 @@ func validateMessageID(messageID string) error {
 
 func validState(state State) bool {
 	switch state {
-	case StateWaitingForNode,
+	case StateSubmitting,
+		StateWaitingForNode,
 		StateQueuedOnNode,
+		StateTransmitting,
+		StateWaitingAck,
 		StateSent,
 		StateDelivered,
 		StateReceived,
 		StateFailed,
 		StateExpired:
 		return true
+	default:
+		return false
+	}
+}
+
+func validOutgoingTransition(current, next State) bool {
+	switch current {
+	case StateSubmitting, StateWaitingForNode:
+		return next == StateQueuedOnNode || next == StateFailed || next == StateExpired
+	case StateQueuedOnNode:
+		return next == StateTransmitting || next == StateWaitingAck ||
+			next == StateDelivered || next == StateFailed || next == StateExpired
+	case StateTransmitting:
+		return next == StateWaitingAck || next == StateDelivered ||
+			next == StateFailed || next == StateExpired
+	case StateWaitingAck, StateSent:
+		return next == StateDelivered || next == StateFailed || next == StateExpired
 	default:
 		return false
 	}

@@ -73,7 +73,7 @@ func TestImportContactRejectsBlankNameWithoutSavingContact(t *testing.T) {
 	}
 }
 
-func TestSendStoresMessageWaitingForNode(t *testing.T) {
+func TestSendStoresMessageSubmitting(t *testing.T) {
 	directory := t.TempDir()
 	historyStore, err := history.Open(directory)
 	if err != nil {
@@ -86,8 +86,8 @@ func TestSendStoresMessageWaitingForNode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Send() error = %v", err)
 	}
-	if message.State != history.StateWaitingForNode {
-		t.Fatalf("message state = %q, want %q", message.State, history.StateWaitingForNode)
+	if message.State != history.StateSubmitting {
+		t.Fatalf("message state = %q, want %q", message.State, history.StateSubmitting)
 	}
 	messages, err := service.Messages("0011223344556677")
 	if err != nil {

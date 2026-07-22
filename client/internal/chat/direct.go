@@ -86,11 +86,19 @@ func (s *DirectService) Send(
 		return outgoing, err
 	}
 	if err := s.node.Send(ctx, encoded); err != nil {
+		if updateErr := s.history.UpdateOutgoingState(
+			outgoing.ID,
+			history.StateSubmitting,
+			history.StateFailed,
+		); updateErr != nil {
+			return outgoing, fmt.Errorf("submit encrypted packet: %v; mark failed: %w", err, updateErr)
+		}
+		outgoing.State = history.StateFailed
 		return outgoing, fmt.Errorf("submit encrypted packet: %w", err)
 	}
 	if err := s.history.UpdateOutgoingState(
 		outgoing.ID,
-		history.StateWaitingForNode,
+		history.StateSubmitting,
 		history.StateQueuedOnNode,
 	); err != nil {
 		return outgoing, err
