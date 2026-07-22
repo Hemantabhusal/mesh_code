@@ -76,11 +76,11 @@ func (f *fakePacketNode) AcknowledgePulled(_ context.Context, header protocol.He
 }
 
 func (f *fakePacketNode) ConfirmDelivery(_ context.Context, messageID protocol.MessageID) error {
+	f.operations = append(f.operations, "confirm")
 	if f.confirmError != nil {
 		return f.confirmError
 	}
 	f.confirmed = append(f.confirmed, messageID)
-	f.operations = append(f.operations, "confirm")
 	return nil
 }
 
@@ -253,6 +253,53 @@ func TestDirectServiceCreatesAndVerifiesAuthenticatedDeliveryAck(t *testing.T) {
 	}
 	if len(messages) != 1 || messages[0].ID != outgoing.ID ||
 		messages[0].State != history.StateDelivered {
+		t.Fatalf("sender messages = %#v", messages)
+	}
+}
+
+func TestDirectServiceTreatsMissingOutboxDuringDeliveryCleanupAsSuccess(t *testing.T) {
+	_, recipient, senderService, recipientService, senderHistory, recipientHistory, node := newDirectPair(t)
+	defer senderHistory.Close()
+	defer recipientHistory.Close()
+
+	outgoing, err := senderService.Send(
+		context.Background(),
+		1,
+		Contact{Card: contact.NewCard(recipient), Name: "Recipient"},
+		"late acknowledgement",
+	)
+	if err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	dataPacket := append([]byte(nil), node.sent[0]...)
+	node.pullBatches = [][][]byte{{dataPacket}, nil}
+	if _, err := recipientService.Sync(context.Background(), 4); err != nil {
+		t.Fatalf("recipient Sync() error = %v", err)
+	}
+	deliveryAck := append([]byte(nil), node.sent[1]...)
+
+	if _, err := senderHistory.ReconcileOutgoingState(outgoing.ID, history.StateExpired); err != nil {
+		t.Fatalf("mark message expired: %v", err)
+	}
+	node.operations = nil
+	node.confirmError = &nodeapi.Error{StatusCode: 404, Status: "message_not_found"}
+	node.pullBatches = [][][]byte{{deliveryAck}, nil}
+
+	result, err := senderService.Sync(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("sender Sync() error = %v", err)
+	}
+	if result != (SyncResult{DeliveriesConfirmed: 1}) {
+		t.Fatalf("sender result = %#v", result)
+	}
+	if strings.Join(node.operations, ",") != "confirm,ack-pull" {
+		t.Fatalf("sender operations = %v", node.operations)
+	}
+	messages, err := senderHistory.Messages(contact.NewCard(recipient).UserHash)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 1 || messages[0].State != history.StateDelivered {
 		t.Fatalf("sender messages = %#v", messages)
 	}
 }

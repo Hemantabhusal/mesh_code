@@ -373,7 +373,8 @@ func (s *DirectService) processDeliveryAck(
 	if _, err := s.history.ReconcileOutgoingState(messageID, history.StateDelivered); err != nil {
 		return incomingResult{}, fmt.Errorf("mark outgoing message delivered: %w", err)
 	}
-	if err := s.node.ConfirmDelivery(ctx, envelope.MessageID); err != nil {
+	if err := s.node.ConfirmDelivery(ctx, envelope.MessageID); err != nil &&
+		!nodeapi.IsMessageNotFound(err) {
 		return incomingResult{}, fmt.Errorf("confirm node delivery cleanup: %w", err)
 	}
 	if err := s.node.AcknowledgePulled(ctx, packet.Header); err != nil {

@@ -206,7 +206,9 @@ func (s *Store) ReconcileOutgoingState(id string, next State) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("load outgoing message state: %w", err)
 	}
-	if current == next || terminalOutgoingState(current) ||
+	// An authenticated delivery acknowledgement is stronger evidence than an
+	// earlier local failure or retry expiry, so it may correct a terminal row.
+	if current == next || (terminalOutgoingState(current) && next != StateDelivered) ||
 		!validReconciledTransition(current, next) {
 		return false, nil
 	}

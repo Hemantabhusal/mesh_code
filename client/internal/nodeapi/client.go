@@ -62,6 +62,16 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("node returned HTTP %d: %s", e.StatusCode, e.Status)
 }
 
+// IsMessageNotFound reports whether the node has already removed the requested
+// message. Cleanup endpoints are intentionally safe to retry, so callers may
+// treat this response as an idempotent success.
+func IsMessageNotFound(err error) bool {
+	var nodeError *Error
+	return errors.As(err, &nodeError) &&
+		nodeError.StatusCode == http.StatusNotFound &&
+		nodeError.Status == "message_not_found"
+}
+
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
