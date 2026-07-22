@@ -3,9 +3,42 @@
 #include <array>
 #include <cassert>
 #include <cstdint>
+#include <fstream>
+#include <string>
 
 using mesh::protocol::Header;
 using mesh::protocol::PacketType;
+
+namespace {
+
+std::uint8_t decode_nibble(char encoded) {
+    if (encoded >= '0' && encoded <= '9') {
+        return static_cast<std::uint8_t>(encoded - '0');
+    }
+    if (encoded >= 'a' && encoded <= 'f') {
+        return static_cast<std::uint8_t>(encoded - 'a' + 10);
+    }
+    assert(false && "shared header vector contains non-hexadecimal text");
+    return 0;
+}
+
+std::array<std::uint8_t, mesh::protocol::kHeaderSize> load_shared_header() {
+    std::ifstream input("protocol/testdata/header_v2.hex");
+    assert(input && "shared header vector is missing");
+    std::string encoded;
+    input >> encoded;
+    assert(encoded.size() == mesh::protocol::kHeaderSize * 2);
+
+    std::array<std::uint8_t, mesh::protocol::kHeaderSize> decoded{};
+    for (std::size_t index = 0; index < decoded.size(); ++index) {
+        decoded[index] = static_cast<std::uint8_t>(
+            (decode_nibble(encoded[index * 2]) << 4U) |
+            decode_nibble(encoded[index * 2 + 1]));
+    }
+    return decoded;
+}
+
+}  // namespace
 
 int main() {
     Header expected{};
@@ -24,14 +57,7 @@ int main() {
         expected.recipient_hash[index] = static_cast<std::uint8_t>(0xb0U + index);
     }
 
-    constexpr std::array<std::uint8_t, 44> golden_header{
-        0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x03, 0x04,
-        0x05, 0x06, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
-        0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
-        0x0e, 0x0f, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5,
-        0xa6, 0xa7, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5,
-        0xb6, 0xb7, 0x00, 0x2a,
-    };
+    const auto golden_header = load_shared_header();
 
     static_assert(mesh::protocol::kHeaderSize == 44);
     static_assert(mesh::protocol::kMaxPacketSize == 220);

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/cloudflare/circl/hpke"
 )
@@ -27,6 +28,13 @@ var (
 // Seal creates one self-contained authenticated HPKE payload. The Heltec nodes
 // forward the returned bytes without accessing the plaintext or private keys.
 func Seal(sender *Identity, recipientPublicKey, context, associatedData, plaintext []byte) ([]byte, error) {
+	return sealWithRandom(rand.Reader, sender, recipientPublicKey, context, associatedData, plaintext)
+}
+
+func sealWithRandom(randomness io.Reader, sender *Identity, recipientPublicKey, context, associatedData, plaintext []byte) ([]byte, error) {
+	if randomness == nil {
+		return nil, errors.New("HPKE randomness is required")
+	}
 	if sender == nil || sender.privateKey == nil {
 		return nil, errors.New("sender identity is required")
 	}
@@ -45,7 +53,7 @@ func Seal(sender *Identity, recipientPublicKey, context, associatedData, plainte
 	if err != nil {
 		return nil, fmt.Errorf("create HPKE sender: %w", err)
 	}
-	encapsulatedKey, sealer, err := hpkeSender.SetupAuth(rand.Reader, senderPrivateKey)
+	encapsulatedKey, sealer, err := hpkeSender.SetupAuth(randomness, senderPrivateKey)
 	if err != nil {
 		return nil, fmt.Errorf("set up authenticated HPKE sender: %w", err)
 	}

@@ -218,6 +218,31 @@ func TestReconcileOutgoingStateRecoversAfterClientDisconnect(t *testing.T) {
 	}
 }
 
+func TestOutgoingBelongsToMatchesMessageDirectionAndPeer(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer store.Close()
+
+	message, err := store.AddOutgoing("0011223344556677", "hello")
+	if err != nil {
+		t.Fatalf("AddOutgoing() error = %v", err)
+	}
+	found, err := store.OutgoingBelongsTo(message.ID, message.PeerHash)
+	if err != nil || !found {
+		t.Fatalf("OutgoingBelongsTo() = %v, %v; want true, nil", found, err)
+	}
+	found, err = store.OutgoingBelongsTo(message.ID, "8899aabbccddeeff")
+	if err != nil || found {
+		t.Fatalf("wrong-peer OutgoingBelongsTo() = %v, %v; want false, nil", found, err)
+	}
+	found, err = store.OutgoingBelongsTo(strings.Repeat("f", 32), message.PeerHash)
+	if err != nil || found {
+		t.Fatalf("missing OutgoingBelongsTo() = %v, %v; want false, nil", found, err)
+	}
+}
+
 func TestAddIncomingRejectsReplayBySenderAndMessageID(t *testing.T) {
 	store, err := Open(t.TempDir())
 	if err != nil {

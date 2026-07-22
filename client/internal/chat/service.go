@@ -64,10 +64,6 @@ func (s *Service) Contacts() ([]Contact, error) {
 	return contacts, nil
 }
 
-func (s *Service) Send(peerHash, body string) (history.Message, error) {
-	return s.history.AddOutgoing(peerHash, body)
-}
-
 func (s *Service) Messages(peerHash string) ([]history.Message, error) {
 	return s.history.Messages(peerHash)
 }

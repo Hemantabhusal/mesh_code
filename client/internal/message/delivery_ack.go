@@ -25,7 +25,7 @@ func EncodeDeliveryAck(deliveredAt time.Time, messageID protocol.MessageID) ([]b
 	if timestamp < 0 {
 		return nil, fmt.Errorf("%w: timestamp precedes Unix epoch", ErrInvalidEnvelope)
 	}
-	if emptyMessageID(messageID) {
+	if messageID.IsZero() {
 		return nil, fmt.Errorf("%w: message ID is empty", ErrInvalidEnvelope)
 	}
 
@@ -54,19 +54,11 @@ func DecodeDeliveryAck(encoded []byte) (DeliveryAckEnvelope, error) {
 
 	var messageID protocol.MessageID
 	copy(messageID[:], encoded[10:])
-	if emptyMessageID(messageID) {
+	if messageID.IsZero() {
 		return DeliveryAckEnvelope{}, fmt.Errorf("%w: message ID is empty", ErrInvalidEnvelope)
 	}
 	return DeliveryAckEnvelope{
 		DeliveredAt: time.UnixMilli(int64(timestamp)).UTC(),
 		MessageID:   messageID,
 	}, nil
-}
-
-func emptyMessageID(messageID protocol.MessageID) bool {
-	var combined byte
-	for _, value := range messageID {
-		combined |= value
-	}
-	return combined == 0
 }

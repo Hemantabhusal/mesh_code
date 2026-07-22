@@ -31,6 +31,7 @@ type fakePacketNode struct {
 	confirmError   error
 	outboxAckError error
 	outboxError    error
+	sendHook       func()
 }
 
 func (f *fakePacketNode) Send(_ context.Context, packet []byte) error {
@@ -39,6 +40,9 @@ func (f *fakePacketNode) Send(_ context.Context, packet []byte) error {
 	}
 	f.sent = append(f.sent, append([]byte(nil), packet...))
 	f.operations = append(f.operations, "send")
+	if f.sendHook != nil {
+		f.sendHook()
+	}
 	return nil
 }
 
@@ -435,6 +439,36 @@ func TestDirectServiceProcessesValidPacketsAfterRejectedPacket(t *testing.T) {
 	}
 	if result != (SyncResult{Received: 1, Rejected: 1, AcknowledgementsSent: 1}) {
 		t.Fatalf("Sync() result = %#v", result)
+	}
+}
+
+func TestDirectServiceStopsCurrentBatchAfterContextCancellation(t *testing.T) {
+	_, recipient, senderService, recipientService, senderHistory, recipientHistory, node := newDirectPair(t)
+	defer senderHistory.Close()
+	defer recipientHistory.Close()
+
+	if _, err := senderService.Send(
+		context.Background(),
+		1,
+		Contact{Card: contact.NewCard(recipient), Name: "Recipient"},
+		"cancel remaining sync work",
+	); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	dataPacket := append([]byte(nil), node.sent[0]...)
+	node.pullBatches = [][][]byte{{dataPacket, dataPacket}}
+	ctx, cancel := context.WithCancel(context.Background())
+	node.sendHook = cancel
+
+	result, err := recipientService.Sync(ctx, 4)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Sync() error = %v, want context.Canceled", err)
+	}
+	if result != (SyncResult{Received: 1, AcknowledgementsSent: 1}) {
+		t.Fatalf("Sync() result = %#v", result)
+	}
+	if len(node.acknowledged) != 1 {
+		t.Fatalf("acknowledged packets = %d, want 1", len(node.acknowledged))
 	}
 }
 

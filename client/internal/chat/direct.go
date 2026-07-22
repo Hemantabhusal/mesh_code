@@ -120,12 +120,18 @@ func (s *DirectService) Sync(ctx context.Context, localNode uint16) (SyncResult,
 	if err := s.validateEndpoint(localNode); err != nil {
 		return SyncResult{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return SyncResult{}, err
+	}
 
 	var result SyncResult
 	if err := s.reconcileOutbox(ctx); err != nil {
 		return result, err
 	}
 	for batch := 0; batch < maximumSyncBatches; batch++ {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		packets, err := s.node.Pull(ctx)
 		if err != nil {
 			return result, fmt.Errorf("pull encrypted packets: %w", err)
@@ -134,6 +140,9 @@ func (s *DirectService) Sync(ctx context.Context, localNode uint16) (SyncResult,
 			return result, nil
 		}
 		for _, encoded := range packets {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
 			processed, err := s.processIncoming(ctx, localNode, encoded)
 			if err != nil {
 				return result, err
@@ -161,6 +170,9 @@ func (s *DirectService) reconcileOutbox(ctx context.Context) error {
 		return fmt.Errorf("synchronize node outbox: %w", err)
 	}
 	for _, status := range statuses {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		next, ok := historyState(status.State)
 		if !ok {
 			return fmt.Errorf("synchronize node outbox: unsupported transport state %q", status.State)
@@ -351,7 +363,7 @@ func (s *DirectService) processDeliveryAck(
 		return incomingResult{rejected: true}, nil
 	}
 	messageID := hex.EncodeToString(envelope.MessageID[:])
-	found, err := s.outgoingBelongsTo(messageID, card.UserHash)
+	found, err := s.history.OutgoingBelongsTo(messageID, card.UserHash)
 	if err != nil {
 		return incomingResult{}, err
 	}
@@ -419,19 +431,6 @@ func (s *DirectService) sealDeliveryAck(
 		return nil, err
 	}
 	return (protocol.Packet{Header: header, Payload: sealed}).MarshalBinary()
-}
-
-func (s *DirectService) outgoingBelongsTo(messageID, peerHash string) (bool, error) {
-	messages, err := s.history.Messages(peerHash)
-	if err != nil {
-		return false, fmt.Errorf("load outgoing message: %w", err)
-	}
-	for _, stored := range messages {
-		if stored.Direction == history.DirectionOutgoing && stored.ID == messageID {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func (s *DirectService) validIncomingHeader(localNode uint16, header protocol.Header) bool {

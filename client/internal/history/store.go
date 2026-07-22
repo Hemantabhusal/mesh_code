@@ -230,6 +230,30 @@ func (s *Store) ReconcileOutgoingState(id string, next State) (bool, error) {
 	return updated == 1, nil
 }
 
+// OutgoingBelongsTo checks delivery acknowledgement ownership without loading
+// the peer's full conversation into memory.
+func (s *Store) OutgoingBelongsTo(messageID, peerHash string) (bool, error) {
+	if err := validateMessageID(messageID); err != nil {
+		return false, err
+	}
+	if err := validateUserHash(peerHash); err != nil {
+		return false, err
+	}
+
+	var exists bool
+	err := s.database.QueryRow(`
+		SELECT EXISTS (
+			SELECT 1
+			FROM messages
+			WHERE id = ? AND peer_hash = ? AND direction = ?
+		)
+	`, strings.ToLower(messageID), strings.ToLower(peerHash), DirectionOutgoing).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check outgoing message ownership: %w", err)
+	}
+	return exists, nil
+}
+
 // AddIncoming stores an authenticated plaintext once for each sender and
 // network message ID. The composite row key doubles as persistent replay state.
 func (s *Store) AddIncoming(

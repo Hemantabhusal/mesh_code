@@ -203,6 +203,67 @@ func TestSelectedSuiteMatchesRFC9180AuthVector(t *testing.T) {
 	}
 }
 
+func TestSealAndOpenMatchDeterministicApplicationVector(t *testing.T) {
+	recipient, err := IdentityFromPrivateKey(mustDecodeHex(t, "3ca22a6d1cda1bb9480949ec5329d3bf0b080ca4c45879c95eddb55c70b80b82"))
+	if err != nil {
+		t.Fatalf("create recipient identity: %v", err)
+	}
+	sender, err := IdentityFromPrivateKey(mustDecodeHex(t, "2def0cb58ffcf83d1062dd085c8aceca7f4c0c3fd05912d847b61f3e54121f05"))
+	if err != nil {
+		t.Fatalf("create sender identity: %v", err)
+	}
+	if want := mustDecodeHex(t, "1a478716d63cb2e16786ee93004486dc151e988b34b475043d3e0175bdb01c44"); !bytes.Equal(recipient.PublicKeyBytes(), want) {
+		t.Fatalf("recipient public key = %x, want %x", recipient.PublicKeyBytes(), want)
+	}
+	if want := mustDecodeHex(t, "f0f4f9e96c54aeed3f323de8534fffd7e0577e4ce269896716bcb95643c8712b"); !bytes.Equal(sender.PublicKeyBytes(), want) {
+		t.Fatalf("sender public key = %x, want %x", sender.PublicKeyBytes(), want)
+	}
+
+	context := mustDecodeHex(t, "4f6465206f6e2061204772656369616e2055726e")
+	aad := mustDecodeHex(t, "436f756e742d30")
+	plaintext := mustDecodeHex(t, "4265617574792069732074727574682c20747275746820626561757479")
+	seed := mustDecodeHex(t, "938d3daa5a8904540bc24f48ae90eed3f4f7f11839560597b55e7c9598c996c0")
+
+	scheme := hpke.KEM_X25519_HKDF_SHA256.Scheme()
+	recipientPublic, err := scheme.UnmarshalBinaryPublicKey(recipient.PublicKeyBytes())
+	if err != nil {
+		t.Fatalf("import expected recipient key: %v", err)
+	}
+	senderPrivate, err := scheme.UnmarshalBinaryPrivateKey(sender.PrivateKeyBytes())
+	if err != nil {
+		t.Fatalf("import expected sender key: %v", err)
+	}
+	expectedInfo := append([]byte("np.edu.ioe.mesh/client-packet/v2\x00"), context...)
+	vectorSender, err := hpkeSuite.NewSender(recipientPublic, expectedInfo)
+	if err != nil {
+		t.Fatalf("create expected sender: %v", err)
+	}
+	expectedEncapsulation, expectedSealer, err := vectorSender.SetupAuth(bytes.NewReader(seed), senderPrivate)
+	if err != nil {
+		t.Fatalf("set up expected sender: %v", err)
+	}
+	expectedCiphertext, err := expectedSealer.Seal(plaintext, aad)
+	if err != nil {
+		t.Fatalf("seal expected plaintext: %v", err)
+	}
+	expected := append(append([]byte(nil), expectedEncapsulation...), expectedCiphertext...)
+
+	sealed, err := sealWithRandom(bytes.NewReader(seed), sender, recipient.PublicKeyBytes(), context, aad, plaintext)
+	if err != nil {
+		t.Fatalf("sealWithRandom() error = %v", err)
+	}
+	if !bytes.Equal(sealed, expected) {
+		t.Fatalf("application sealed payload = %x, want %x", sealed, expected)
+	}
+	opened, err := Open(recipient, sender.PublicKeyBytes(), context, aad, sealed)
+	if err != nil {
+		t.Fatalf("Open() deterministic vector error = %v", err)
+	}
+	if !bytes.Equal(opened, plaintext) {
+		t.Fatalf("opened deterministic plaintext = %x, want %x", opened, plaintext)
+	}
+}
+
 func testInfo(sender, recipient *Identity) []byte {
 	info := []byte("mesh/v2/data/")
 	senderHash := sender.UserHash()

@@ -32,8 +32,6 @@ type Status struct {
 	NodeID               uint16 `json:"node_id"`
 	RadioReady           bool   `json:"radio_ready"`
 	RegisteredClients    int    `json:"registered_clients"`
-	VolatileQueueDepth   int    `json:"volatile_queue_depth"`
-	VolatileInboxDepth   int    `json:"volatile_inbox_depth"`
 	PersistentQueueDepth int    `json:"persistent_queue_depth"`
 	PersistentInboxDepth int    `json:"persistent_inbox_depth"`
 }
@@ -268,7 +266,7 @@ func (c *Client) Outbox(ctx context.Context) ([]OutboxStatus, error) {
 }
 
 func (c *Client) AcknowledgePulled(ctx context.Context, header protocol.Header) error {
-	if header.SourceNode == 0 || emptyMessageID(header.MessageID) ||
+	if header.SourceNode == 0 || header.MessageID.IsZero() ||
 		(header.Type != protocol.PacketTypeData && header.Type != protocol.PacketTypeDeliveryAck) {
 		return fmt.Errorf("invalid pulled packet header")
 	}
@@ -281,7 +279,7 @@ func (c *Client) AcknowledgePulled(ctx context.Context, header protocol.Header) 
 }
 
 func (c *Client) ConfirmDelivery(ctx context.Context, messageID protocol.MessageID) error {
-	if emptyMessageID(messageID) {
+	if messageID.IsZero() {
 		return fmt.Errorf("message ID cannot be empty")
 	}
 	form := url.Values{"message_id": {hex.EncodeToString(messageID[:])}}
@@ -291,7 +289,7 @@ func (c *Client) ConfirmDelivery(ctx context.Context, messageID protocol.Message
 // AcknowledgeOutbox removes an expired ciphertext only after its terminal
 // state has been reconciled into the client's persistent history.
 func (c *Client) AcknowledgeOutbox(ctx context.Context, messageID protocol.MessageID) error {
-	if emptyMessageID(messageID) {
+	if messageID.IsZero() {
 		return fmt.Errorf("message ID cannot be empty")
 	}
 	form := url.Values{"message_id": {hex.EncodeToString(messageID[:])}}
@@ -329,14 +327,6 @@ func validTransportState(state TransportState) bool {
 	default:
 		return false
 	}
-}
-
-func emptyMessageID(messageID protocol.MessageID) bool {
-	var combined byte
-	for _, value := range messageID {
-		combined |= value
-	}
-	return combined == 0
 }
 
 func (c *Client) authorize(request *http.Request) error {

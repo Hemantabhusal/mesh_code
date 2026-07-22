@@ -50,6 +50,14 @@ type UserHash [8]byte
 type SenderHash = UserHash
 type RecipientHash = UserHash
 
+func (id MessageID) IsZero() bool {
+	var combined byte
+	for _, value := range id {
+		combined |= value
+	}
+	return combined == 0
+}
+
 type Header struct {
 	Version         uint8
 	Type            PacketType

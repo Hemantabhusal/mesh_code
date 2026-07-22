@@ -72,28 +72,3 @@ func TestImportContactRejectsBlankNameWithoutSavingContact(t *testing.T) {
 		t.Fatalf("contact count = %d, want 0 after rejected import", len(contacts))
 	}
 }
-
-func TestSendStoresMessageSubmitting(t *testing.T) {
-	directory := t.TempDir()
-	historyStore, err := history.Open(directory)
-	if err != nil {
-		t.Fatalf("history.Open() error = %v", err)
-	}
-	defer historyStore.Close()
-	service := NewService(contact.NewStore(directory), historyStore)
-
-	message, err := service.Send("0011223344556677", "Meet at the main gate")
-	if err != nil {
-		t.Fatalf("Send() error = %v", err)
-	}
-	if message.State != history.StateSubmitting {
-		t.Fatalf("message state = %q, want %q", message.State, history.StateSubmitting)
-	}
-	messages, err := service.Messages("0011223344556677")
-	if err != nil {
-		t.Fatalf("Messages() error = %v", err)
-	}
-	if len(messages) != 1 || messages[0].Body != message.Body {
-		t.Fatalf("messages = %#v, want sent message", messages)
-	}
-}

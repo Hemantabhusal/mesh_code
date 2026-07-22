@@ -257,9 +257,24 @@ int main() {
 
     {
         MemoryPersistence persistence;
-        persistence.bytes = {0x00, 0x01, 0x02};
         LocalApiState state(1, &persistence);
-        assert(!state.begin());
+        assert(state.begin());
+        assert(state.register_client(kUserA, kTokenA));
+
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_packet(PacketFields{}, packet);
+        assert(state.submit(kTokenA, packet.data(), length) == SubmitResult::Accepted);
+        const auto valid_snapshot = persistence.bytes;
+        assert(!valid_snapshot.empty());
+
+        persistence.bytes.back() ^= 0xff;
+        LocalApiState corrupted(1, &persistence);
+        assert(!corrupted.begin());
+
+        persistence.bytes = valid_snapshot;
+        persistence.bytes.pop_back();
+        LocalApiState truncated(1, &persistence);
+        assert(!truncated.begin());
     }
 
     {

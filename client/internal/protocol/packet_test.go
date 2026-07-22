@@ -2,7 +2,10 @@ package protocol
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -62,14 +65,7 @@ func TestHeaderUsesSharedVersion2GoldenEncoding(t *testing.T) {
 		SenderHash:    SenderHash{0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7},
 		RecipientHash: RecipientHash{0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7},
 	}
-	want := []byte{
-		0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x03, 0x04,
-		0x05, 0x06, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
-		0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
-		0x0e, 0x0f, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5,
-		0xa6, 0xa7, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5,
-		0xb6, 0xb7, 0x00, 0x2a,
-	}
+	want := sharedHeaderGolden(t)
 
 	packet := Packet{Header: header, Payload: make([]byte, 42)}
 	encoded, err := packet.MarshalBinary()
@@ -85,6 +81,22 @@ func TestHeaderUsesSharedVersion2GoldenEncoding(t *testing.T) {
 	if !bytes.Equal(encoded[:HeaderSize], want) {
 		t.Fatalf("encoded header = %x, want %x", encoded[:HeaderSize], want)
 	}
+}
+
+func sharedHeaderGolden(t *testing.T) []byte {
+	t.Helper()
+	encoded, err := os.ReadFile("../../../protocol/testdata/header_v2.hex")
+	if err != nil {
+		t.Fatalf("read shared header vector: %v", err)
+	}
+	decoded, err := hex.DecodeString(strings.TrimSpace(string(encoded)))
+	if err != nil {
+		t.Fatalf("decode shared header vector: %v", err)
+	}
+	if len(decoded) != HeaderSize {
+		t.Fatalf("shared header vector length = %d, want %d", len(decoded), HeaderSize)
+	}
+	return decoded
 }
 
 func TestAssociatedDataExcludesMutableRelayFields(t *testing.T) {
@@ -159,6 +171,15 @@ func TestCustodyAcknowledgementPacketTypeIsValid(t *testing.T) {
 	packet.Header.Type = PacketTypeCustodyAck
 	if _, err := packet.MarshalBinary(); err != nil {
 		t.Fatalf("MarshalBinary() rejected custody acknowledgement: %v", err)
+	}
+}
+
+func TestMessageIDIsZero(t *testing.T) {
+	if !(MessageID{}).IsZero() {
+		t.Fatal("zero message ID was not reported empty")
+	}
+	if (MessageID{15: 1}).IsZero() {
+		t.Fatal("non-zero message ID was reported empty")
 	}
 }
 
