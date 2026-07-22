@@ -275,7 +275,7 @@ func (w *Window) sendCurrent() {
 				}
 				return
 			}
-			w.status.SetText("Queued on node.")
+			w.status.SetText("Stored durably on node.")
 		})
 	}()
 }
@@ -312,10 +312,13 @@ func (w *Window) checkMessages() {
 				return
 			}
 			w.status.SetText(fmt.Sprintf(
-				"Checked messages: %d received, %d duplicate, %d rejected.",
+				"Checked messages: %d received, %d duplicate, %d rejected, "+
+					"%d acknowledgements sent, %d delivery confirmed.",
 				result.Received,
 				result.Duplicates,
 				result.Rejected,
+				result.AcknowledgementsSent,
+				result.DeliveriesConfirmed,
 			))
 		})
 	}()
@@ -357,10 +360,16 @@ func messageBubble(message history.Message) fyne.CanvasObject {
 
 func formatState(state history.State) string {
 	switch state {
+	case history.StateSubmitting:
+		return "Submitting"
 	case history.StateWaitingForNode:
 		return "Waiting for node"
 	case history.StateQueuedOnNode:
-		return "Queued on node"
+		return "Queued on node (durable)"
+	case history.StateTransmitting:
+		return "Transmitting / retrying"
+	case history.StateWaitingAck:
+		return "Waiting for delivery acknowledgement"
 	case history.StateSent:
 		return "Sent"
 	case history.StateDelivered:

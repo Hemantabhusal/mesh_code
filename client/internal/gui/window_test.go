@@ -187,7 +187,7 @@ func TestWindowSendsDirectMessageAsynchronously(t *testing.T) {
 		t.Fatal("send button remained enabled during send")
 	}
 	close(direct.sendRelease)
-	waitForGUI(t, func() bool { return view.status.Text == "Queued on node." })
+	waitForGUI(t, func() bool { return view.status.Text == "Stored durably on node." })
 
 	if direct.sendSource != 1 || direct.sendPeer.Card.UserHash != view.contacts[0].Card.UserHash ||
 		direct.sendBody != "encrypted hello" {
@@ -223,6 +223,7 @@ func TestWindowChecksMessagesOnlyWhenConnected(t *testing.T) {
 	defer cleanup()
 	direct := &fakeDirectMessenger{syncResult: chat.SyncResult{
 		Received: 2, Duplicates: 1, Rejected: 1,
+		AcknowledgementsSent: 2, DeliveriesConfirmed: 1,
 	}}
 	view.direct = direct
 
@@ -235,8 +236,26 @@ func TestWindowChecksMessagesOnlyWhenConnected(t *testing.T) {
 	waitForGUI(t, func() bool { return direct.syncCalls == 1 })
 	waitForGUI(t, func() bool { return strings.Contains(view.status.Text, "2 received") })
 	if direct.syncNode != 4 || !strings.Contains(view.status.Text, "1 duplicate") ||
-		!strings.Contains(view.status.Text, "1 rejected") {
+		!strings.Contains(view.status.Text, "1 rejected") ||
+		!strings.Contains(view.status.Text, "2 acknowledgements sent") ||
+		!strings.Contains(view.status.Text, "1 delivery confirmed") {
 		t.Fatalf("sync node/status = %d, %q", direct.syncNode, view.status.Text)
+	}
+}
+
+func TestFormatStateUsesPhase3TransportLabels(t *testing.T) {
+	tests := map[history.State]string{
+		history.StateSubmitting:   "Submitting",
+		history.StateQueuedOnNode: "Queued on node (durable)",
+		history.StateTransmitting: "Transmitting / retrying",
+		history.StateWaitingAck:   "Waiting for delivery acknowledgement",
+		history.StateDelivered:    "Delivered",
+		history.StateExpired:      "Expired",
+	}
+	for state, want := range tests {
+		if got := formatState(state); got != want {
+			t.Errorf("formatState(%q) = %q, want %q", state, got, want)
+		}
 	}
 }
 
