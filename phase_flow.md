@@ -427,16 +427,17 @@ Add a persistent sender-node delivery queue, destination mailbox behavior, authe
 ```text
 - allocate bounded LittleFS storage for queue and mailbox records
 - store the complete encrypted packet before returning packet_accepted
-- record message_id, destination, retry count, next retry time, expiry, and state
+- record message_id, destination, fast-retry count, cumulative powered retry time, next retry time, expiry, and state
 - write through a temporary file and rename only after a successful write
 - rebuild the in-memory queue index from LittleFS after restart
-- retry pending packets automatically with bounded backoff and jitter
+- retry pending packets with eight fast exponential attempts, then five-minute intervals with jitter
+- expire only after five cumulative powered hours; time without node power does not consume the retry window
 - keep sender queue processing active without a connected client
 - store destination mailbox packets by recipient_user_hash
 - enforce total queue, per-user mailbox, retry, and expiry limits
 - reject new packets with queue_full instead of silently dropping them
 - retain expired DATA status until the authenticated sender client persists it, then remove the ciphertext safely
-- remove an undeliverable transport-only DELIVERY_ACK after its final retry
+- retain a transport-only DELIVERY_ACK for the same five-hour powered retry window, then remove it
 ```
 
 ### 6.4 Go Client History And Status Tasks
@@ -483,7 +484,8 @@ Add a persistent sender-node delivery queue, destination mailbox behavior, authe
 - recipient disconnected delivery test
 - sender disconnected automatic-retry test
 - sender queue restart-recovery test
-- bounded retry expiry test
+- five-hour powered retry expiry test
+- restart continuation and version-1 snapshot migration tests
 - queue_full rejection test
 - authenticated DELIVERY_ACK verification test
 - forged/invalid DELIVERY_ACK rejection test
@@ -498,10 +500,13 @@ Phase 3 is complete when the sender node can restore and retry queued ciphertext
 Physical A/Z acceptance met this condition. `P3-RESTART-01` survived a hard
 reset of destination Node Z before client pull. `P3-RETRY-AFTER-RESTART`
 resumed under the same message ID after sender Node A rebooted and subsequently
-reached `Delivered` through an authenticated DELIVERY_ACK. A deliberately
-offline run reached `Expired` after eight attempts; after the client persisted
-that state, authenticated `/v1/outbox/ack` removed the ciphertext and both
-nodes finished with persistent queue and inbox depths of zero.
+reached `Delivered` through an authenticated DELIVERY_ACK. The earlier
+eight-attempt expiry observation validated terminal cleanup but proved too
+short for practical offline use. Firmware now preserves the fast attempts,
+continues at five-minute intervals, and expires only after five cumulative
+powered hours. Host tests deterministically cover the full window and restart
+accounting; a short physical test only needs to confirm retrying continues past
+the former eight-attempt boundary.
 
 ---
 
