@@ -40,35 +40,36 @@ type DirectMessenger interface {
 }
 
 type Window struct {
-	window                  fyne.Window
-	application             fyne.App
-	appearance              appearanceMode
-	appearanceButton        *widget.Button
-	identity                *security.Identity
-	service                 *chat.Service
-	node                    NodeConnector
-	nodeSessionID           string
-	direct                  DirectMessenger
-	connectedNodeID         uint16
-	sendInProgress          bool
-	syncInProgress          bool
-	profileDirectory        string
-	contacts                []chat.Contact
-	selected                int
-	identityStatus          *widget.Label
-	contactList             *fyne.Container
-	conversation            *fyne.Container
-	conversationView        *container.Scroll
-	conversationName        *widget.Label
-	composer                *widget.Entry
-	sendButton              *widget.Button
-	status                  *widget.Label
-	connectionDot           *canvas.Circle
-	connectionStatus        *widget.Label
-	checkButton             *widget.Button
-	automaticSyncCancel     context.CancelFunc
-	automaticSyncRetryAfter time.Time
-	automaticSyncStatus     string
+	window                   fyne.Window
+	application              fyne.App
+	appearance               appearanceMode
+	appearanceButton         *widget.Button
+	identity                 *security.Identity
+	service                  *chat.Service
+	node                     NodeConnector
+	nodeSessionID            string
+	direct                   DirectMessenger
+	connectedNodeID          uint16
+	sendInProgress           bool
+	syncInProgress           bool
+	nodeConnectionInProgress bool
+	profileDirectory         string
+	contacts                 []chat.Contact
+	selected                 int
+	identityStatus           *widget.Label
+	contactList              *fyne.Container
+	conversation             *fyne.Container
+	conversationView         *container.Scroll
+	conversationName         *widget.Label
+	composer                 *widget.Entry
+	sendButton               *widget.Button
+	status                   *widget.Label
+	connectionDot            *canvas.Circle
+	connectionStatus         *widget.Label
+	checkButton              *widget.Button
+	automaticSyncCancel      context.CancelFunc
+	automaticSyncRetryAfter  time.Time
+	automaticSyncStatus      string
 }
 
 func NewWindow(
@@ -132,7 +133,7 @@ func NewWindow(
 	if len(view.contacts) > 0 {
 		view.selectContact(0)
 	}
-	view.refreshNodeConnection()
+	view.startNodeConnection(false)
 	return view, nil
 }
 
@@ -174,30 +175,42 @@ func (w *Window) content() fyne.CanvasObject {
 	return split
 }
 
-func (w *Window) refreshNodeConnection() {
-	if w.node == nil {
+func (w *Window) startNodeConnection(syncAfterConnect bool) {
+	if w.node == nil || w.nodeConnectionInProgress {
 		return
 	}
+	w.nodeConnectionInProgress = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), nodeConnectionTimeout)
 		defer cancel()
 		status, err := connectNode(ctx, w.node, w.identity, w.nodeSessionID)
 		fyne.Do(func() {
+			w.nodeConnectionInProgress = false
 			if err != nil {
 				w.connectedNodeID = 0
+				w.automaticSyncRetryAfter = time.Now().Add(automaticSyncFailureBackoff)
+				w.automaticSyncStatus = "Node connection: " + err.Error()
 				w.checkButton.Disable()
 				w.connectionDot.FillColor = color.NRGBA{R: 170, G: 74, B: 74, A: 255}
 				w.connectionDot.Refresh()
 				w.connectionStatus.SetText("Node offline")
-				w.status.SetText("Node connection: " + err.Error())
+				w.status.SetText(w.automaticSyncStatus)
 				return
 			}
+			w.automaticSyncRetryAfter = time.Time{}
+			if w.automaticSyncStatus != "" && w.status.Text == w.automaticSyncStatus {
+				w.status.SetText("")
+			}
+			w.automaticSyncStatus = ""
 			w.connectionDot.FillColor = color.NRGBA{R: 48, G: 143, B: 82, A: 255}
 			w.connectionDot.Refresh()
 			w.connectionStatus.SetText(fmt.Sprintf("Node %d connected", status.NodeID))
 			w.connectedNodeID = status.NodeID
 			if w.direct != nil && !w.syncInProgress {
 				w.checkButton.Enable()
+			}
+			if syncAfterConnect {
+				w.startMessageSync(false)
 			}
 		})
 	}()

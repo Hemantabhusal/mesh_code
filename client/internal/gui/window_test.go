@@ -23,11 +23,16 @@ import (
 )
 
 type fakeNodeConnector struct {
+	mu            sync.Mutex
 	status        nodeapi.Status
 	statusError   error
 	registerError error
 	registered    bool
 	registeredID  string
+	statusCalls   int
+	registerCalls int
+	statusStarted chan struct{}
+	statusRelease chan struct{}
 }
 
 type fakeDirectMessenger struct {
@@ -91,8 +96,27 @@ func (f *fakeDirectMessenger) syncSnapshot() (int, uint16) {
 	return f.syncCalls, f.syncNode
 }
 
-func (f *fakeNodeConnector) Status(context.Context) (nodeapi.Status, error) {
-	return f.status, f.statusError
+func (f *fakeNodeConnector) Status(ctx context.Context) (nodeapi.Status, error) {
+	f.mu.Lock()
+	f.statusCalls++
+	status := f.status
+	statusError := f.statusError
+	release := f.statusRelease
+	f.mu.Unlock()
+	if f.statusStarted != nil {
+		select {
+		case f.statusStarted <- struct{}{}:
+		default:
+		}
+	}
+	if release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nodeapi.Status{}, ctx.Err()
+		}
+	}
+	return status, statusError
 }
 
 func (f *fakeNodeConnector) Register(
@@ -100,9 +124,25 @@ func (f *fakeNodeConnector) Register(
 	_ [8]byte,
 	sessionID string,
 ) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.registered = true
 	f.registeredID = sessionID
+	f.registerCalls++
 	return f.registerError
+}
+
+func (f *fakeNodeConnector) setStatus(status nodeapi.Status, statusError error) {
+	f.mu.Lock()
+	f.status = status
+	f.statusError = statusError
+	f.mu.Unlock()
+}
+
+func (f *fakeNodeConnector) callSnapshot() (int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.statusCalls, f.registerCalls
 }
 
 func TestWindowShowsCurrentProfileAndIdentity(t *testing.T) {
@@ -335,6 +375,75 @@ func TestWindowAutomaticallySyncsWhenConnected(t *testing.T) {
 		calls, node := direct.syncSnapshot()
 		return calls == 1 && node == 4 && !view.syncInProgress
 	})
+}
+
+func TestWindowAutomaticSyncReconnectsAfterOfflineStart(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+	node := &fakeNodeConnector{statusError: errors.New("node unavailable")}
+	direct := &fakeDirectMessenger{syncStarted: make(chan struct{}, 1)}
+	view.node = node
+	view.direct = direct
+
+	view.startAutomaticSync(10 * time.Millisecond)
+	defer view.StopAutomaticSync()
+
+	waitForGUI(t, func() bool {
+		statusCalls, _ := node.callSnapshot()
+		return statusCalls == 1 && strings.Contains(view.status.Text, "node unavailable")
+	})
+	time.Sleep(50 * time.Millisecond)
+	if statusCalls, _ := node.callSnapshot(); statusCalls != 1 {
+		t.Fatalf("connection calls during failure backoff = %d, want 1", statusCalls)
+	}
+
+	node.setStatus(nodeapi.Status{
+		APIVersion: nodeapi.APIVersion,
+		NodeID:     4,
+		RadioReady: true,
+	}, nil)
+	fyne.DoAndWait(func() {
+		view.automaticSyncRetryAfter = time.Time{}
+	})
+	select {
+	case <-direct.syncStarted:
+	case <-time.After(time.Second):
+		t.Fatal("message sync did not start after automatic reconnection")
+	}
+	waitForGUI(t, func() bool {
+		_, registerCalls := node.callSnapshot()
+		return view.connectedNodeID == 4 && registerCalls == 1
+	})
+}
+
+func TestWindowAutomaticNodeConnectionDoesNotOverlap(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+	release := make(chan struct{})
+	node := &fakeNodeConnector{
+		status: nodeapi.Status{
+			APIVersion: nodeapi.APIVersion,
+			NodeID:     4,
+			RadioReady: true,
+		},
+		statusStarted: make(chan struct{}, 2),
+		statusRelease: release,
+	}
+	view.node = node
+
+	view.startAutomaticSync(10 * time.Millisecond)
+	defer view.StopAutomaticSync()
+	select {
+	case <-node.statusStarted:
+	case <-time.After(time.Second):
+		t.Fatal("automatic node connection did not start")
+	}
+	time.Sleep(50 * time.Millisecond)
+	statusCalls, _ := node.callSnapshot()
+	if statusCalls != 1 {
+		t.Fatalf("overlapping node connection calls = %d, want 1", statusCalls)
+	}
+	close(release)
 }
 
 func TestWindowAutomaticSyncDoesNotOverlap(t *testing.T) {

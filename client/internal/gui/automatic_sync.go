@@ -39,6 +39,10 @@ func (w *Window) runAutomaticSync(ctx context.Context, interval time.Duration) {
 				if now.Before(w.automaticSyncRetryAfter) {
 					return
 				}
+				if w.connectedNodeID == 0 {
+					w.startNodeConnection(true)
+					return
+				}
 				w.startMessageSync(false)
 			})
 		}

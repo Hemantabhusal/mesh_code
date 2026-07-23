@@ -156,9 +156,12 @@ Z2 appearing only in the intended profile, plus reverse messages from both
 Linux users to the Windows user.
 
 While connected, the GUI synchronizes its node mailbox and delivery state every
-three seconds. Empty automatic checks do not replace the current status text,
-overlapping checks are skipped, and a failed automatic check waits nine seconds
-before retrying. **Check messages** remains available as a manual fallback.
+two seconds. If the GUI starts on another network, failed node discovery waits
+nine seconds before trying again; switching to the configured node hotspot then
+connects and synchronizes without restarting the GUI. Empty automatic checks do
+not replace the current status text, overlapping checks are skipped, and a
+failed automatic check waits nine seconds before retrying. **Sync now** remains
+available as a manual fallback.
 
 The database contains friendly contact names and local chat history. Public contact cards are stored beside it in `contacts.json`, while the private identity remains in the same protected client profile. These files should not be shared or committed.
 
