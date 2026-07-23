@@ -197,7 +197,7 @@ Frequency:        866.0 MHz
 Bandwidth:        125.0 kHz
 Spreading factor: SF8
 Coding rate:      4/5
-Transmit power:   10 dBm
+Transmit power:   15 dBm
 Preamble:         8 symbols
 Sync word:        private LoRa sync word
 ```

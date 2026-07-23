@@ -20,7 +20,7 @@ inline constexpr float kRadioFrequencyMHz = 866.0F;
 inline constexpr float kRadioBandwidthKHz = 125.0F;
 inline constexpr std::uint8_t kRadioSpreadingFactor = 8;
 inline constexpr std::uint8_t kRadioCodingRate = 5;
-inline constexpr std::int8_t kRadioTransmitPowerDbm = 10;
+inline constexpr std::int8_t kRadioTransmitPowerDbm = 15;
 inline constexpr std::uint16_t kRadioPreambleSymbols = 8;
 inline constexpr float kRadioTcxoVoltage = 1.6F;
 
@@ -32,7 +32,7 @@ inline constexpr std::size_t kMaximumPullBatch = 4;
 inline constexpr std::uint8_t kCadAttempts = 3;
 inline constexpr std::uint32_t kCadBackoffMinimumMs = 30;
 inline constexpr std::uint32_t kCadBackoffMaximumMs = 120;
-inline constexpr std::uint32_t kRetryJitterMaximumMs = 250;
+inline constexpr std::uint32_t kRetryJitterMaximumMs = 1000;
 
 static_assert(kNodeId > 0 && kNodeId < UINT16_MAX, "MESH_NODE_ID must be 1..65534");
 static_assert(

@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	defaultAutomaticSyncInterval = 3 * time.Second
+	defaultAutomaticSyncInterval = 2 * time.Second
 	automaticSyncFailureBackoff  = 9 * time.Second
 )
 
