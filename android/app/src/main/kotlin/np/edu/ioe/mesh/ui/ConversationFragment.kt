@@ -4,10 +4,12 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.*
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import kotlinx.coroutines.*
 import np.edu.ioe.mesh.R
 import org.json.JSONArray
@@ -19,6 +21,7 @@ import java.util.Locale
 class ConversationFragment : Fragment() {
 
     private lateinit var messageList: RecyclerView
+    private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var composer: EditText
     private lateinit var sendButton: Button
     private lateinit var checkButton: Button
@@ -40,6 +43,7 @@ class ConversationFragment : Fragment() {
     ): View {
         val view = inflater.inflate(R.layout.fragment_conversation, container, false)
         messageList = view.findViewById(R.id.message_list)
+        swipeRefresh = view.findViewById(R.id.swipe_refresh)
         composer = view.findViewById(R.id.message_composer)
         sendButton = view.findViewById(R.id.send_button)
         checkButton = view.findViewById(R.id.check_button)
@@ -49,7 +53,11 @@ class ConversationFragment : Fragment() {
         adapter = MessageAdapter(emptyList())
         messageList.adapter = adapter
         sendButton.setOnClickListener { sendMessage() }
+        composer.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) { sendMessage(); true } else false
+        }
         checkButton.setOnClickListener { checkMessages() }
+        swipeRefresh.setOnRefreshListener { checkMessages() }
         loadMessages()
         return view
     }
@@ -60,7 +68,7 @@ class ConversationFragment : Fragment() {
         setProgress(true, "Encrypting...")
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                val id: String = withContext(Dispatchers.Default) { mobile.Mobile.send(peerHash, body) }
+                withContext(Dispatchers.Default) { mobile.Mobile.send(peerHash, body) }
                 composer.text.clear()
                 setProgress(false, "Queued on node")
                 loadMessages()
@@ -76,14 +84,12 @@ class ConversationFragment : Fragment() {
         autoSyncJob = CoroutineScope(Dispatchers.Main).launch {
             delay(4000L)
             if (!isAdded) return@launch
-            if (statusLabel.text == "Queued on node") {
-                checkMessages()
-            }
+            if (statusLabel.text == "Queued on node") checkMessages()
         }
     }
 
     private fun checkMessages() {
-        setProgress(true, "Checking encrypted messages...")
+        setProgress(true, "Syncing...")
         CoroutineScope(Dispatchers.Main).launch {
             try {
                 val raw: String = withContext(Dispatchers.Default) { mobile.Mobile.checkMessages() }
@@ -95,16 +101,16 @@ class ConversationFragment : Fragment() {
                 val del = result.optInt("deliveries_confirmed", 0)
                 val msg = buildString {
                     append("$r received")
-                    if (d > 0) append(", $d duplicate")
-                    if (rej > 0) append(", $rej rejected")
-                    if (ack > 0) append(", $ack ack sent")
+                    if (d > 0) append(", $d dup")
+                    if (rej > 0) append(", $rej rej")
+                    if (ack > 0) append(", $ack ack")
                     if (del > 0) append(", $del delivered")
                 }
                 setProgress(false, msg)
                 loadMessages()
-                if (del > 0) scheduleAutoSync()
+                if (del > 0 || r > 0) scheduleAutoSync()
             } catch (e: Exception) {
-                setProgress(false, "Check failed: ${e.message}")
+                setProgress(false, "Sync failed: ${e.message}")
             }
         }
     }
@@ -130,6 +136,7 @@ class ConversationFragment : Fragment() {
     }
 
     private fun setProgress(inProgress: Boolean, msg: String) {
+        swipeRefresh.isRefreshing = inProgress
         progressBar.visibility = if (inProgress) View.VISIBLE else View.GONE
         sendButton.isEnabled = !inProgress
         checkButton.isEnabled = !inProgress
@@ -183,12 +190,18 @@ class MessageAdapter(private var messages: List<MessageItem>) : RecyclerView.Ada
         val label = formatState(m.state)
         val time = if (m.timestamp > 0) SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(m.timestamp)) else ""
         holder.stateText.text = if (time.isNotEmpty()) "$label · $time" else label
+        holder.stateText.setTextColor(
+            when (m.state) {
+                "delivered" -> 0xFF2D8F4E.toInt()
+                "failed" -> 0xFFC62828.toInt()
+                "expired" -> 0xFFEF6C00.toInt()
+                else -> 0xFF757575.toInt()
+            }
+        )
     }
 
     override fun getItemViewType(position: Int) = if (messages[position].direction == "incoming") VIEW_TYPE_INCOMING else VIEW_TYPE_OUTGOING
-
     override fun getItemCount() = messages.size
-
     fun updateMessages(newMsgs: List<MessageItem>) { messages = newMsgs; notifyDataSetChanged() }
 
     private fun formatState(s: String): String = when (s) {

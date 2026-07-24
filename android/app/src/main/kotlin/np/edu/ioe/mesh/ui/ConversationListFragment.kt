@@ -25,6 +25,8 @@ import np.edu.ioe.mesh.R
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 class ConversationListFragment : Fragment() {
 
@@ -231,7 +233,10 @@ class ConversationListFragment : Fragment() {
                 val array = JSONArray(raw ?: "[]")
                 val contacts = (0 until array.length()).map { i ->
                     val obj = array.getJSONObject(i)
-                    ContactItem(obj.getString("user_hash"), obj.getString("name"))
+                    ContactItem(
+                        obj.getString("user_hash"), obj.getString("name"),
+                        lastMessage = "", lastTime = 0L
+                    )
                 }
                 emptyHint.visibility = if (contacts.isEmpty()) View.VISIBLE else View.GONE
                 val adapter = ContactAdapter(contacts) { c ->
@@ -252,7 +257,7 @@ class ConversationListFragment : Fragment() {
     }
 }
 
-data class ContactItem(val userHash: String, val name: String)
+data class ContactItem(val userHash: String, val name: String, val lastMessage: String, val lastTime: Long)
 
 class ContactAdapter(
     private val contacts: List<ContactItem>,
@@ -260,8 +265,10 @@ class ContactAdapter(
 ) : RecyclerView.Adapter<ContactAdapter.ViewHolder>() {
 
     class ViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        val avatarText: TextView = itemView.findViewById(R.id.contact_avatar)
         val nameText: TextView = itemView.findViewById(R.id.contact_name)
-        val hashText: TextView = itemView.findViewById(R.id.contact_hash)
+        val lastMessageText: TextView = itemView.findViewById(R.id.contact_last_message)
+        val timeText: TextView = itemView.findViewById(R.id.contact_time)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
@@ -272,8 +279,12 @@ class ContactAdapter(
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val c = contacts[position]
+        holder.avatarText.text = c.name.take(1).uppercase()
         holder.nameText.text = c.name
-        holder.hashText.text = c.userHash.takeLast(8)
+        holder.lastMessageText.text = c.lastMessage.ifEmpty { "No messages yet" }
+        holder.timeText.text = if (c.lastTime > 0)
+            SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(c.lastTime))
+        else ""
         holder.itemView.setOnClickListener { onClick(c) }
     }
 
