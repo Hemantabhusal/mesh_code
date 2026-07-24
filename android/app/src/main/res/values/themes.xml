@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Mesh" parent="Theme.MaterialComponents.Light.DarkActionBar">
+        <item name="colorPrimary">@color/primary</item>
+        <item name="colorPrimaryVariant">@color/primary_variant</item>
+        <item name="colorOnPrimary">@color/on_primary</item>
+        <item name="colorSecondary">@color/secondary</item>
+        <item name="colorOnSecondary">@color/on_secondary</item>
+        <item name="android:statusBarColor">@color/primary</item>
+    </style>
+
+    <color name="primary">#FF166534</color>
+    <color name="primary_variant">#FF0E4A25</color>
+    <color name="on_primary">#FFFFFFFF</color>
+    <color name="secondary">#FF5C8D6E</color>
+    <color name="on_secondary">#FFFFFFFF</color>
+</resources>

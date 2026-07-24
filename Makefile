@@ -1,16 +1,21 @@
 NODE ?= node_a
 PORT ?=
 
-.PHONY: test vet gui firmware check-port firmware-upload firmware-monitor firmware-protocol firmware-routing firmware-local-api verify
+.PHONY: test vet gui firmware check-port firmware-upload firmware-monitor firmware-protocol firmware-routing firmware-local-api verify mobile-aar mobile-apk mobile-install
+
+GO ?= go
+ANDROID_HOME ?= $(HOME)/Android/Sdk
+NDK_HOME ?= $(ANDROID_HOME)/ndk/27.0.12077973
+GOBIN ?= $(HOME)/go/bin
 
 test:
-	cd client && go test ./...
+	cd client && $(GO) test ./...
 
 vet:
-	cd client && go vet ./...
+	cd client && $(GO) vet ./...
 
 gui:
-	cd client && LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 go run -tags migrated_fynedo ./cmd/mesh-gui
+	cd client && LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 $(GO) run -tags migrated_fynedo ./cmd/mesh-gui
 
 firmware:
 	pio run --project-dir firmware
@@ -43,3 +48,16 @@ firmware-local-api:
 	/tmp/mesh_local_api_state_test
 
 verify: test vet firmware-protocol firmware-routing firmware-local-api firmware
+
+# Android mobile targets — requires ANDROID_HOME and NDK_HOME.
+mobile-aar:
+	@mkdir -p android/app/libs
+	ANDROID_HOME=$(ANDROID_HOME) NDK_HOME=$(NDK_HOME) PATH="$(GOBIN):$(PATH)" \
+		cd client && GOFLAGS=-mod=mod $(GOBIN)/gomobile bind -target=android -androidapi=33 \
+		-o ../android/app/libs/mesh.aar ./mobile/
+
+mobile-apk: mobile-aar
+	cd android && ./gradlew assembleDebug
+
+mobile-install: mobile-apk
+	$(ANDROID_HOME)/platform-tools/adb install -r android/app/build/outputs/apk/debug/app-debug.apk

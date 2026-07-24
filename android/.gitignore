@@ -1,0 +1,6 @@
+*.aar
+*.apk
+/build/
+/app/build/
+/app/libs/mesh.aar
+/app/libs/mesh-sources.jar
