@@ -31,7 +31,7 @@ class MainActivity : AppCompatActivity() {
         // Otherwise show the setup fragment.
         if (peerNode in 1..65534) {
             try {
-                mobile.Mesh.start(profileDir, nodeUrl, peerNode.toLong())
+                mobile.Mobile.start(profileDir, nodeUrl, peerNode.toLong())
                 openConversationList()
                 return
             } catch (_: Exception) {
@@ -64,7 +64,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         if (!isChangingConfigurations) {
             try {
-                mobile.Mesh.stop()
+                mobile.Mobile.stop()
             } catch (_: Exception) {
             }
         }

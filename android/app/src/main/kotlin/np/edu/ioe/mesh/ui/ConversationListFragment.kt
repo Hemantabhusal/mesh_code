@@ -9,6 +9,7 @@ import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.*
+import np.edu.ioe.mesh.R
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -35,13 +36,7 @@ class ConversationListFragment : Fragment() {
         progressBar = view.findViewById(R.id.connection_progress)
 
         contactList.layoutManager = LinearLayoutManager(requireContext())
-
-        identityLabel.text = try {
-            "ID: ${mobile.Mesh.myIdentity()}"
-        } catch (_: Exception) {
-            "ID: —"
-        }
-
+        identityLabel.text = try { "ID: ${mobile.Mobile.myIdentity()}" } catch (_: Exception) { "ID: —" }
         connectButton.setOnClickListener { connectToNode() }
         loadContacts()
         return view
@@ -51,8 +46,8 @@ class ConversationListFragment : Fragment() {
         setProgress(true)
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                val raw = withContext(Dispatchers.Default) {
-                    mobile.Mesh.connectNode()
+                val raw: String = withContext(Dispatchers.Default) {
+                    mobile.Mobile.connectNode()
                 }
                 val status = JSONObject(raw)
                 connected = true
@@ -72,8 +67,8 @@ class ConversationListFragment : Fragment() {
         setProgress(true)
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                val raw = withContext(Dispatchers.Default) {
-                    mobile.Mesh.checkMessages()
+                val raw: String = withContext(Dispatchers.Default) {
+                    mobile.Mobile.checkMessages()
                 }
                 val result = JSONObject(raw)
                 val recv = result.optInt("received", 0)
@@ -96,19 +91,16 @@ class ConversationListFragment : Fragment() {
     private fun loadContacts() {
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                val raw = withContext(Dispatchers.Default) {
-                    mobile.Mesh.contactsJSON()
+                val raw: String = withContext(Dispatchers.Default) {
+                    mobile.Mobile.contactsJSON()
                 }
                 val array = JSONArray(raw ?: "[]")
                 val contacts = (0 until array.length()).map { i ->
                     val obj = array.getJSONObject(i)
-                    ContactItem(
-                        obj.getString("user_hash"),
-                        obj.getString("name")
-                    )
+                    ContactItem(obj.getString("user_hash"), obj.getString("name"))
                 }
-                val adapter = ContactAdapter(contacts) { contact ->
-                    (activity as? MainActivity)?.openConversation(contact.userHash, contact.name)
+                val adapter = ContactAdapter(contacts) { c ->
+                    (activity as? MainActivity)?.openConversation(c.userHash, c.name)
                 }
                 contactList.adapter = adapter
             } catch (_: Exception) {
@@ -123,10 +115,7 @@ class ConversationListFragment : Fragment() {
     }
 }
 
-data class ContactItem(
-    val userHash: String,
-    val name: String
-)
+data class ContactItem(val userHash: String, val name: String)
 
 class ContactAdapter(
     private val contacts: List<ContactItem>,
@@ -145,10 +134,10 @@ class ContactAdapter(
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
-        val contact = contacts[position]
-        holder.nameText.text = contact.name
-        holder.hashText.text = contact.userHash.takeLast(8)
-        holder.itemView.setOnClickListener { onClick(contact) }
+        val c = contacts[position]
+        holder.nameText.text = c.name
+        holder.hashText.text = c.userHash.takeLast(8)
+        holder.itemView.setOnClickListener { onClick(c) }
     }
 
     override fun getItemCount() = contacts.size

@@ -4,3 +4,5 @@
 /app/build/
 /app/libs/mesh.aar
 /app/libs/mesh-sources.jar
+.gradle/
+*.log

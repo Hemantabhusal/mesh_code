@@ -52,9 +52,8 @@ verify: test vet firmware-protocol firmware-routing firmware-local-api firmware
 # Android mobile targets — requires ANDROID_HOME and NDK_HOME.
 mobile-aar:
 	@mkdir -p android/app/libs
-	ANDROID_HOME=$(ANDROID_HOME) NDK_HOME=$(NDK_HOME) PATH="$(GOBIN):$(PATH)" \
-		cd client && GOFLAGS=-mod=mod $(GOBIN)/gomobile bind -target=android -androidapi=33 \
-		-o ../android/app/libs/mesh.aar ./mobile/
+	ANDROID_HOME=$(ANDROID_HOME) NDK_HOME=$(NDK_HOME) PATH=$(GOBIN):$$PATH \
+		bash -c 'cd client && gomobile init && GOFLAGS=-mod=mod gomobile bind -target=android -androidapi=33 -o ../android/app/libs/mesh.aar ./mobile/'
 
 mobile-apk: mobile-aar
 	cd android && ./gradlew assembleDebug

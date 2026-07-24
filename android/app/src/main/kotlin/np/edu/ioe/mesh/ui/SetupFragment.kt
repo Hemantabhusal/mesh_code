@@ -11,6 +11,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.fragment.app.Fragment
 import kotlinx.coroutines.*
+import np.edu.ioe.mesh.R
 
 class SetupFragment : Fragment() {
 
@@ -56,7 +57,7 @@ class SetupFragment : Fragment() {
         CoroutineScope(Dispatchers.Main).launch {
             try {
                 withContext(Dispatchers.Default) {
-                    mobile.Mesh.start(profileDir, nodeUrl, peerNode.toLong())
+                    mobile.Mobile.start(profileDir, nodeUrl, peerNode.toLong())
                 }
                 requireContext().getSharedPreferences("mesh", Context.MODE_PRIVATE)
                     .edit()

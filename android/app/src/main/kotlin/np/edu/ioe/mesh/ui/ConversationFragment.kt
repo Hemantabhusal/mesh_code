@@ -9,7 +9,12 @@ import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.*
+import np.edu.ioe.mesh.R
 import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class ConversationFragment : Fragment() {
 
@@ -30,25 +35,18 @@ class ConversationFragment : Fragment() {
     }
 
     override fun onCreateView(
-        inflater: LayoutInflater,
-        container: ViewGroup?,
-        savedInstanceState: Bundle?
+        inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
     ): View {
         val view = inflater.inflate(R.layout.fragment_conversation, container, false)
-
         messageList = view.findViewById(R.id.message_list)
         composer = view.findViewById(R.id.message_composer)
         sendButton = view.findViewById(R.id.send_button)
         checkButton = view.findViewById(R.id.check_button)
         statusLabel = view.findViewById(R.id.conversation_status)
         progressBar = view.findViewById(R.id.conversation_progress)
-
-        messageList.layoutManager = LinearLayoutManager(requireContext()).apply {
-            stackFromEnd = true
-        }
+        messageList.layoutManager = LinearLayoutManager(requireContext()).apply { stackFromEnd = true }
         adapter = MessageAdapter(emptyList())
         messageList.adapter = adapter
-
         sendButton.setOnClickListener { sendMessage() }
         checkButton.setOnClickListener { checkMessages() }
         loadMessages()
@@ -58,13 +56,10 @@ class ConversationFragment : Fragment() {
     private fun sendMessage() {
         val body = composer.text.toString().trim()
         if (body.isEmpty()) return
-
         setProgress(true, "Encrypting...")
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                val id = withContext(Dispatchers.Default) {
-                    mobile.Mesh.send(peerHash, body)
-                }
+                val id: String = withContext(Dispatchers.Default) { mobile.Mobile.send(peerHash, body) }
                 composer.text.clear()
                 setProgress(false, "Queued on node")
                 loadMessages()
@@ -78,10 +73,8 @@ class ConversationFragment : Fragment() {
         setProgress(true, "Checking encrypted messages...")
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                val raw = withContext(Dispatchers.Default) {
-                    mobile.Mesh.checkMessages()
-                }
-                val result = org.json.JSONObject(raw)
+                val raw: String = withContext(Dispatchers.Default) { mobile.Mobile.checkMessages() }
+                val result = JSONObject(raw)
                 val msg = buildString {
                     val r = result.optInt("received", 0)
                     val d = result.optInt("duplicates", 0)
@@ -105,22 +98,17 @@ class ConversationFragment : Fragment() {
     private fun loadMessages() {
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                val raw = withContext(Dispatchers.Default) {
-                    mobile.Mesh.messagesJSON(peerHash)
-                }
+                val raw: String = withContext(Dispatchers.Default) { mobile.Mobile.messagesJSON(peerHash) }
                 val array = JSONArray(raw ?: "[]")
-                val messages = (0 until array.length()).map { i ->
+                val msgs = (0 until array.length()).map { i ->
                     val obj = array.getJSONObject(i)
                     MessageItem(
-                        obj.getString("id"),
-                        obj.getString("direction"),
-                        obj.getString("body"),
-                        obj.getString("state"),
-                        obj.getLong("timestamp")
+                        obj.getString("id"), obj.getString("direction"),
+                        obj.getString("body"), obj.getString("state"), obj.getLong("timestamp")
                     )
                 }
-                adapter.updateMessages(messages)
-                messageList.scrollToPosition(messages.size - 1)
+                adapter.updateMessages(msgs)
+                messageList.scrollToPosition(msgs.size - 1)
             } catch (e: Exception) {
                 statusLabel.text = e.message
             }
@@ -142,7 +130,6 @@ class ConversationFragment : Fragment() {
     companion object {
         private const val ARG_PEER_HASH = "peer_hash"
         private const val ARG_PEER_NAME = "peer_name"
-
         fun newInstance(peerHash: String, peerName: String): ConversationFragment {
             return ConversationFragment().apply {
                 arguments = Bundle().apply {
@@ -155,16 +142,11 @@ class ConversationFragment : Fragment() {
 }
 
 data class MessageItem(
-    val id: String,
-    val direction: String,
-    val body: String,
-    val state: String,
-    val timestamp: Long
+    val id: String, val direction: String, val body: String,
+    val state: String, val timestamp: Long
 )
 
-class MessageAdapter(
-    private var messages: List<MessageItem>
-) : RecyclerView.Adapter<MessageAdapter.ViewHolder>() {
+class MessageAdapter(private var messages: List<MessageItem>) : RecyclerView.Adapter<MessageAdapter.ViewHolder>() {
 
     class ViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         val bodyText: TextView = itemView.findViewById(R.id.message_body)
@@ -172,38 +154,25 @@ class MessageAdapter(
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
-        val layout = when (viewType) {
-            VIEW_TYPE_INCOMING -> R.layout.item_message_incoming
-            else -> R.layout.item_message_outgoing
-        }
-        val view = LayoutInflater.from(parent.context).inflate(layout, parent, false)
-        return ViewHolder(view)
+        val layout = if (viewType == VIEW_TYPE_INCOMING) R.layout.item_message_incoming else R.layout.item_message_outgoing
+        return ViewHolder(LayoutInflater.from(parent.context).inflate(layout, parent, false))
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
-        val msg = messages[position]
-        holder.bodyText.text = msg.body
-        val label = formatState(msg.state)
-        val time = if (msg.timestamp > 0) {
-            val date = java.util.Date(msg.timestamp)
-            java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(date)
-        } else ""
+        val m = messages[position]
+        holder.bodyText.text = m.body
+        val label = formatState(m.state)
+        val time = if (m.timestamp > 0) SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(m.timestamp)) else ""
         holder.stateText.text = if (time.isNotEmpty()) "$label · $time" else label
     }
 
-    override fun getItemViewType(position: Int): Int {
-        return if (messages[position].direction == "incoming") VIEW_TYPE_INCOMING
-        else VIEW_TYPE_OUTGOING
-    }
+    override fun getItemViewType(position: Int) = if (messages[position].direction == "incoming") VIEW_TYPE_INCOMING else VIEW_TYPE_OUTGOING
 
     override fun getItemCount() = messages.size
 
-    fun updateMessages(newMessages: List<MessageItem>) {
-        messages = newMessages
-        notifyDataSetChanged()
-    }
+    fun updateMessages(newMsgs: List<MessageItem>) { messages = newMsgs; notifyDataSetChanged() }
 
-    private fun formatState(state: String): String = when (state) {
+    private fun formatState(s: String): String = when (s) {
         "submitting" -> "Submitting"
         "queued_on_node" -> "Queued on node"
         "transmitting" -> "Transmitting"
@@ -212,11 +181,8 @@ class MessageAdapter(
         "received" -> "Received"
         "failed" -> "Failed"
         "expired" -> "Expired"
-        else -> state
+        else -> s
     }
 
-    companion object {
-        const val VIEW_TYPE_INCOMING = 0
-        const val VIEW_TYPE_OUTGOING = 1
-    }
+    companion object { const val VIEW_TYPE_INCOMING = 0; const val VIEW_TYPE_OUTGOING = 1 }
 }
