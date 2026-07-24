@@ -27,6 +27,7 @@ class ConversationFragment : Fragment() {
     private lateinit var adapter: MessageAdapter
     private var peerHash: String = ""
     private var peerName: String = ""
+    private var autoSyncJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,8 +64,20 @@ class ConversationFragment : Fragment() {
                 composer.text.clear()
                 setProgress(false, "Queued on node")
                 loadMessages()
+                scheduleAutoSync()
             } catch (e: Exception) {
                 setProgress(false, "Send failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun scheduleAutoSync() {
+        autoSyncJob?.cancel()
+        autoSyncJob = CoroutineScope(Dispatchers.Main).launch {
+            delay(4000L)
+            if (!isAdded) return@launch
+            if (statusLabel.text == "Queued on node") {
+                checkMessages()
             }
         }
     }
@@ -75,12 +88,12 @@ class ConversationFragment : Fragment() {
             try {
                 val raw: String = withContext(Dispatchers.Default) { mobile.Mobile.checkMessages() }
                 val result = JSONObject(raw)
+                val r = result.optInt("received", 0)
+                val d = result.optInt("duplicates", 0)
+                val rej = result.optInt("rejected", 0)
+                val ack = result.optInt("acknowledgements_sent", 0)
+                val del = result.optInt("deliveries_confirmed", 0)
                 val msg = buildString {
-                    val r = result.optInt("received", 0)
-                    val d = result.optInt("duplicates", 0)
-                    val rej = result.optInt("rejected", 0)
-                    val ack = result.optInt("acknowledgements_sent", 0)
-                    val del = result.optInt("deliveries_confirmed", 0)
                     append("$r received")
                     if (d > 0) append(", $d duplicate")
                     if (rej > 0) append(", $rej rejected")
@@ -89,6 +102,7 @@ class ConversationFragment : Fragment() {
                 }
                 setProgress(false, msg)
                 loadMessages()
+                if (del > 0) scheduleAutoSync()
             } catch (e: Exception) {
                 setProgress(false, "Check failed: ${e.message}")
             }
@@ -120,6 +134,11 @@ class ConversationFragment : Fragment() {
         sendButton.isEnabled = !inProgress
         checkButton.isEnabled = !inProgress
         statusLabel.text = msg
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        autoSyncJob?.cancel()
     }
 
     override fun onResume() {

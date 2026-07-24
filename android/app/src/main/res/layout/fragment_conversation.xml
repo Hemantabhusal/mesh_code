@@ -32,7 +32,7 @@
             android:layout_weight="1"
             android:textSize="12sp"
             android:textColor="?android:attr/textColorSecondary"
-            android:paddingHorizontal="8dp" />
+            android:paddingLeft="8dp" />
 
     </LinearLayout>
 

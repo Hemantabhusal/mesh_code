@@ -1,10 +1,22 @@
 package np.edu.ioe.mesh.ui
 
+import android.app.AlertDialog
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.NetworkInfo
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -12,6 +24,7 @@ import kotlinx.coroutines.*
 import np.edu.ioe.mesh.R
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 class ConversationListFragment : Fragment() {
 
@@ -19,8 +32,18 @@ class ConversationListFragment : Fragment() {
     private lateinit var identityLabel: TextView
     private lateinit var statusLabel: TextView
     private lateinit var connectButton: Button
+    private lateinit var addContactButton: Button
+    private lateinit var myQrButton: Button
     private lateinit var progressBar: ProgressBar
+    private lateinit var emptyHint: TextView
+    private lateinit var wifiIndicator: ImageView
     private var connected = false
+
+    private val pickImageLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        uri?.let { importContactFromUri(it) }
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -33,22 +56,42 @@ class ConversationListFragment : Fragment() {
         identityLabel = view.findViewById(R.id.identity_label)
         statusLabel = view.findViewById(R.id.connection_status)
         connectButton = view.findViewById(R.id.connect_button)
+        addContactButton = view.findViewById(R.id.add_contact_button)
+        myQrButton = view.findViewById(R.id.my_qr_button)
         progressBar = view.findViewById(R.id.connection_progress)
+        emptyHint = view.findViewById(R.id.empty_contacts_hint)
+        wifiIndicator = view.findViewById(R.id.wifi_indicator)
 
         contactList.layoutManager = LinearLayoutManager(requireContext())
         identityLabel.text = try { "ID: ${mobile.Mobile.myIdentity()}" } catch (_: Exception) { "ID: —" }
         connectButton.setOnClickListener { connectToNode() }
+        addContactButton.setOnClickListener { pickImageLauncher.launch("image/*") }
+        myQrButton.setOnClickListener { showMyQr() }
+        updateWifiIndicator()
         loadContacts()
         return view
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateWifiIndicator()
+    }
+
+    private fun updateWifiIndicator() {
+        val cm = requireContext().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val capabilities = cm.getNetworkCapabilities(cm.activeNetwork)
+        val hasWifi = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        wifiIndicator.setImageResource(
+            if (hasWifi) android.R.drawable.presence_online else android.R.drawable.presence_offline
+        )
+        wifiIndicator.visibility = View.VISIBLE
     }
 
     private fun connectToNode() {
         setProgress(true)
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                val raw: String = withContext(Dispatchers.Default) {
-                    mobile.Mobile.connectNode()
-                }
+                val raw: String = withContext(Dispatchers.Default) { mobile.Mobile.connectNode() }
                 val status = JSONObject(raw)
                 connected = true
                 statusLabel.text = "Node ${status.getInt("node_id")} · v${status.getString("firmware_version")}"
@@ -67,9 +110,7 @@ class ConversationListFragment : Fragment() {
         setProgress(true)
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                val raw: String = withContext(Dispatchers.Default) {
-                    mobile.Mobile.checkMessages()
-                }
+                val raw: String = withContext(Dispatchers.Default) { mobile.Mobile.checkMessages() }
                 val result = JSONObject(raw)
                 val recv = result.optInt("received", 0)
                 val del = result.optInt("deliveries_confirmed", 0)
@@ -88,17 +129,111 @@ class ConversationListFragment : Fragment() {
         }
     }
 
+    private fun importContactFromUri(uri: Uri) {
+        val inputStream = requireContext().contentResolver.openInputStream(uri) ?: return
+        val tempFile = File(requireContext().cacheDir, "contact-import.png")
+        tempFile.outputStream().use { inputStream.copyTo(it) }
+        inputStream.close()
+
+        val nameInput = EditText(requireContext())
+        nameInput.hint = "Contact name"
+        nameInput.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PERSON_NAME
+        nameInput.maxLines = 1
+
+        val dialog = AlertDialog.Builder(requireContext())
+            .setTitle("Add Contact")
+            .setView(nameInput)
+            .setPositiveButton("Import") { _, _ ->
+                val name = nameInput.text.toString().trim()
+                if (name.isEmpty()) {
+                    Toast.makeText(requireContext(), "Name is required", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                CoroutineScope(Dispatchers.Main).launch {
+                    try {
+                        withContext(Dispatchers.Default) {
+                            mobile.Mobile.importContact(tempFile.absolutePath, name)
+                        }
+                        loadContacts()
+                        Toast.makeText(requireContext(), "$name added", Toast.LENGTH_SHORT).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(requireContext(), "Import failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.show()
+    }
+
+    private fun showMyQr() {
+        val qrFile = File(requireContext().cacheDir, "my-contact-qr.png")
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                withContext(Dispatchers.Default) {
+                    mobile.Mobile.writeMyQRImage(qrFile.absolutePath)
+                }
+                val bitmap = BitmapFactory.decodeFile(qrFile.absolutePath)
+                val imageView = ImageView(requireContext())
+                imageView.setImageBitmap(bitmap)
+                imageView.setPadding(32, 32, 32, 32)
+                val shareView = TextView(requireContext()).apply {
+                    text = "Share this QR with the other user to add you as a contact."
+                    setPadding(32, 0, 32, 0)
+                    textSize = 13f
+                    setTextColor(0xFF666666.toInt())
+                }
+                val layout = LinearLayout(requireContext())
+                layout.orientation = LinearLayout.VERTICAL
+                layout.addView(imageView)
+                layout.addView(shareView)
+
+                AlertDialog.Builder(requireContext())
+                    .setTitle("My Contact QR")
+                    .setView(layout)
+                    .setPositiveButton("Save") { _, _ -> saveQrToGallery(qrFile) }
+                    .setNegativeButton("Close", null)
+                    .show()
+            } catch (e: Exception) {
+                Toast.makeText(requireContext(), "QR failed: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun saveQrToGallery(file: File) {
+        val name = "mesh-contact-${mobile.Mobile.myIdentity().takeLast(8)}.png"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Mesh")
+            }
+            val uri = requireContext().contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+            )
+            uri?.let {
+                requireContext().contentResolver.openOutputStream(it)?.use { out ->
+                    out.write(file.readBytes())
+                }
+            }
+        } else {
+            val dest = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Mesh/$name")
+            dest.parentFile?.mkdirs()
+            file.copyTo(dest, overwrite = true)
+        }
+        Toast.makeText(requireContext(), "QR saved", Toast.LENGTH_SHORT).show()
+    }
+
     private fun loadContacts() {
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                val raw: String = withContext(Dispatchers.Default) {
-                    mobile.Mobile.contactsJSON()
-                }
+                val raw: String = withContext(Dispatchers.Default) { mobile.Mobile.contactsJSON() }
                 val array = JSONArray(raw ?: "[]")
                 val contacts = (0 until array.length()).map { i ->
                     val obj = array.getJSONObject(i)
                     ContactItem(obj.getString("user_hash"), obj.getString("name"))
                 }
+                emptyHint.visibility = if (contacts.isEmpty()) View.VISIBLE else View.GONE
                 val adapter = ContactAdapter(contacts) { c ->
                     (activity as? MainActivity)?.openConversation(c.userHash, c.name)
                 }
@@ -112,6 +247,8 @@ class ConversationListFragment : Fragment() {
     private fun setProgress(inProgress: Boolean) {
         progressBar.visibility = if (inProgress) View.VISIBLE else View.GONE
         connectButton.isEnabled = !inProgress
+        addContactButton.isEnabled = !inProgress
+        myQrButton.isEnabled = !inProgress
     }
 }
 

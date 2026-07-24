@@ -18,24 +18,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun initializeMesh() {
         val profileDir = filesDir.absolutePath
-
         val prefs = getSharedPreferences("mesh", Context.MODE_PRIVATE)
-        var nodeUrl = prefs.getString("node_url", DEFAULT_NODE_URL) ?: DEFAULT_NODE_URL
+        val nodeUrl = prefs.getString("node_url", DEFAULT_NODE_URL) ?: DEFAULT_NODE_URL
         val peerNode = prefs.getInt("peer_node", 0)
-        var nodeUrlFinal = nodeUrl
-        if (nodeUrlFinal != nodeUrl) {
-            nodeUrl = nodeUrlFinal
-        }
 
-        // If peer node is configured, launch directly into the conversation list.
-        // Otherwise show the setup fragment.
         if (peerNode in 1..65534) {
             try {
                 mobile.Mobile.start(profileDir, nodeUrl, peerNode.toLong())
                 openConversationList()
                 return
             } catch (_: Exception) {
-                // Start failed — fall through to setup.
             }
         }
         openSetup()
