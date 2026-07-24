@@ -6,7 +6,6 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.net.NetworkInfo
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +19,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.*
 import np.edu.ioe.mesh.R
 import org.json.JSONArray
@@ -40,6 +41,14 @@ class ConversationListFragment : Fragment() {
     private lateinit var emptyHint: TextView
     private lateinit var wifiIndicator: ImageView
     private var connected = false
+    private var autoSyncJob: Job? = null
+    private var syncJob: Job? = null
+
+    private val qrScannerLauncher = registerForActivityResult(ScanContract()) { result ->
+        if (result.contents != null) {
+            importContactFromQrText(result.contents)
+        }
+    }
 
     private val pickImageLauncher = registerForActivityResult(
         ActivityResultContracts.GetContent()
@@ -48,12 +57,9 @@ class ConversationListFragment : Fragment() {
     }
 
     override fun onCreateView(
-        inflater: LayoutInflater,
-        container: ViewGroup?,
-        savedInstanceState: Bundle?
+        inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
     ): View {
         val view = inflater.inflate(R.layout.fragment_conversation_list, container, false)
-
         contactList = view.findViewById(R.id.contact_list)
         identityLabel = view.findViewById(R.id.identity_label)
         statusLabel = view.findViewById(R.id.connection_status)
@@ -63,11 +69,10 @@ class ConversationListFragment : Fragment() {
         progressBar = view.findViewById(R.id.connection_progress)
         emptyHint = view.findViewById(R.id.empty_contacts_hint)
         wifiIndicator = view.findViewById(R.id.wifi_indicator)
-
         contactList.layoutManager = LinearLayoutManager(requireContext())
         identityLabel.text = try { "ID: ${mobile.Mobile.myIdentity()}" } catch (_: Exception) { "ID: —" }
         connectButton.setOnClickListener { connectToNode() }
-        addContactButton.setOnClickListener { pickImageLauncher.launch("image/*") }
+        addContactButton.setOnClickListener { showAddContactOptions() }
         myQrButton.setOnClickListener { showMyQr() }
         updateWifiIndicator()
         loadContacts()
@@ -77,58 +82,78 @@ class ConversationListFragment : Fragment() {
     override fun onResume() {
         super.onResume()
         updateWifiIndicator()
+        if (connected) startAutoSync()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        autoSyncJob?.cancel()
+        syncJob?.cancel()
     }
 
     private fun updateWifiIndicator() {
         val cm = requireContext().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        val capabilities = cm.getNetworkCapabilities(cm.activeNetwork)
-        val hasWifi = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val cap = cm.getNetworkCapabilities(cm.activeNetwork)
+        val hasWifi = cap?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         wifiIndicator.setImageResource(
             if (hasWifi) android.R.drawable.presence_online else android.R.drawable.presence_offline
         )
         wifiIndicator.visibility = View.VISIBLE
     }
 
-    private fun connectToNode() {
-        setProgress(true)
-        CoroutineScope(Dispatchers.Main).launch {
-            try {
-                val raw: String = withContext(Dispatchers.Default) { mobile.Mobile.connectNode() }
-                val status = JSONObject(raw)
-                connected = true
-                statusLabel.text = "Node ${status.getInt("node_id")} · v${status.getString("firmware_version")}"
-                connectButton.text = "Check Messages"
-                connectButton.setOnClickListener { checkMessages() }
-                setProgress(false)
-            } catch (e: Exception) {
-                setProgress(false)
-                statusLabel.text = e.message ?: "Connection failed"
-            }
-        }
-    }
-
-    private fun checkMessages() {
-        if (!connected) return
-        setProgress(true)
-        CoroutineScope(Dispatchers.Main).launch {
-            try {
-                val raw: String = withContext(Dispatchers.Default) { mobile.Mobile.checkMessages() }
-                val result = JSONObject(raw)
-                val recv = result.optInt("received", 0)
-                val del = result.optInt("deliveries_confirmed", 0)
-                setProgress(false)
-                Toast.makeText(requireContext(), "$recv received, $del delivered", Toast.LENGTH_SHORT).show()
-                statusLabel.text = "Node connected · last sync: $recv msgs"
-            } catch (e: Exception) {
-                setProgress(false)
-                statusLabel.text = e.message ?: "Sync failed"
-                if (e.message?.contains("not connected") == true) {
-                    connected = false
-                    connectButton.text = "Connect to Node"
-                    connectButton.setOnClickListener { connectToNode() }
+    private fun showAddContactOptions() {
+        val options = arrayOf("Scan QR code", "Pick from gallery")
+        AlertDialog.Builder(requireContext())
+            .setTitle("Add Contact")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> startQrScanner()
+                    1 -> pickImageLauncher.launch("image/*")
                 }
             }
+            .show()
+    }
+
+    private fun startQrScanner() {
+        val scanOptions = ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("Point the camera at a QR contact code")
+            setBeepEnabled(false)
         }
+        qrScannerLauncher.launch(scanOptions)
+    }
+
+    private fun importContactFromQrText(qrText: String) {
+        val nameInput = EditText(requireContext()).apply {
+            hint = "Contact name"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PERSON_NAME
+            maxLines = 1
+        }
+        AlertDialog.Builder(requireContext())
+            .setTitle("Add Contact")
+            .setMessage("QR code scanned. Enter a name.")
+            .setView(nameInput)
+            .setPositiveButton("Import") { _, _ ->
+                val name = nameInput.text.toString().trim()
+                if (name.isEmpty()) {
+                    Toast.makeText(requireContext(), "Name is required", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                CoroutineScope(Dispatchers.Main).launch {
+                    try {
+                        File(requireContext().cacheDir, "scanned-contact.json").writeText(qrText)
+                        withContext(Dispatchers.Default) {
+                            mobile.Mobile.importContactFromJSON(qrText, name)
+                        }
+                        loadContacts()
+                        Toast.makeText(requireContext(), "$name added", Toast.LENGTH_SHORT).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(requireContext(), "Import failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun importContactFromUri(uri: Uri) {
@@ -136,13 +161,12 @@ class ConversationListFragment : Fragment() {
         val tempFile = File(requireContext().cacheDir, "contact-import.png")
         tempFile.outputStream().use { inputStream.copyTo(it) }
         inputStream.close()
-
-        val nameInput = EditText(requireContext())
-        nameInput.hint = "Contact name"
-        nameInput.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PERSON_NAME
-        nameInput.maxLines = 1
-
-        val dialog = AlertDialog.Builder(requireContext())
+        val nameInput = EditText(requireContext()).apply {
+            hint = "Contact name"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PERSON_NAME
+            maxLines = 1
+        }
+        AlertDialog.Builder(requireContext())
             .setTitle("Add Contact")
             .setView(nameInput)
             .setPositiveButton("Import") { _, _ ->
@@ -164,32 +188,95 @@ class ConversationListFragment : Fragment() {
                 }
             }
             .setNegativeButton("Cancel", null)
-            .create()
-        dialog.show()
+            .show()
+    }
+
+    private fun connectToNode() {
+        setProgress(true)
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val raw: String = withContext(Dispatchers.Default) { mobile.Mobile.connectNode() }
+                val status = JSONObject(raw)
+                connected = true
+                connectButton.text = "Check Messages"
+                connectButton.setOnClickListener { checkMessages() }
+                statusLabel.text = "Node ${status.getInt("node_id")} · v${status.getString("firmware_version")}"
+                setProgress(false)
+                startAutoSync()
+            } catch (e: Exception) {
+                setProgress(false)
+                statusLabel.text = e.message ?: "Connection failed"
+            }
+        }
+    }
+
+    private fun startAutoSync() {
+        autoSyncJob?.cancel()
+        autoSyncJob = CoroutineScope(Dispatchers.Main).launch {
+            while (isAdded && connected) {
+                if (!isAdded) break
+                try {
+                    val raw: String = withContext(Dispatchers.Default) { mobile.Mobile.checkMessages() }
+                    val result = JSONObject(raw)
+                    val recv = result.optInt("received", 0)
+                    val del = result.optInt("deliveries_confirmed", 0)
+                    if (recv > 0 || del > 0) {
+                        withContext(Dispatchers.Main) {
+                            statusLabel.text = "Auto-sync: $recv received, $del delivered"
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                delay(3000L)
+            }
+        }
+    }
+
+    private fun checkMessages() {
+        if (!connected) return
+        setProgress(true)
+        syncJob?.cancel()
+        syncJob = CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val raw: String = withContext(Dispatchers.Default) { mobile.Mobile.checkMessages() }
+                val result = JSONObject(raw)
+                val recv = result.optInt("received", 0)
+                val del = result.optInt("deliveries_confirmed", 0)
+                setProgress(false)
+                Toast.makeText(requireContext(), "$recv received, $del delivered", Toast.LENGTH_SHORT).show()
+                statusLabel.text = "Node connected · last sync: $recv msgs"
+            } catch (e: Exception) {
+                setProgress(false)
+                statusLabel.text = e.message ?: "Sync failed"
+                if (e.message?.contains("not connected") == true) {
+                    connected = false
+                    connectButton.text = "Connect to Node"
+                    connectButton.setOnClickListener { connectToNode() }
+                }
+            }
+        }
     }
 
     private fun showMyQr() {
         val qrFile = File(requireContext().cacheDir, "my-contact-qr.png")
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                withContext(Dispatchers.Default) {
-                    mobile.Mobile.writeMyQRImage(qrFile.absolutePath)
-                }
+                withContext(Dispatchers.Default) { mobile.Mobile.writeMyQRImage(qrFile.absolutePath) }
                 val bitmap = BitmapFactory.decodeFile(qrFile.absolutePath)
-                val imageView = ImageView(requireContext())
-                imageView.setImageBitmap(bitmap)
-                imageView.setPadding(32, 32, 32, 32)
-                val shareView = TextView(requireContext()).apply {
-                    text = "Share this QR with the other user to add you as a contact."
-                    setPadding(32, 0, 32, 0)
+                val imageView = ImageView(requireContext()).apply {
+                    setImageBitmap(bitmap)
+                    setPadding(32, 32, 32, 32)
+                }
+                val hint = TextView(requireContext()).apply {
+                    text = "Share this QR with the other user."
+                    setPadding(32, 0, 32, 24)
                     textSize = 13f
                     setTextColor(0xFF666666.toInt())
                 }
                 val layout = LinearLayout(requireContext())
                 layout.orientation = LinearLayout.VERTICAL
                 layout.addView(imageView)
-                layout.addView(shareView)
-
+                layout.addView(hint)
                 AlertDialog.Builder(requireContext())
                     .setTitle("My Contact QR")
                     .setView(layout)
@@ -210,13 +297,8 @@ class ConversationListFragment : Fragment() {
                 put(MediaStore.Images.Media.MIME_TYPE, "image/png")
                 put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Mesh")
             }
-            val uri = requireContext().contentResolver.insert(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
-            )
-            uri?.let {
-                requireContext().contentResolver.openOutputStream(it)?.use { out ->
-                    out.write(file.readBytes())
-                }
+            requireContext().contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)?.let { uri ->
+                requireContext().contentResolver.openOutputStream(uri)?.use { it.write(file.readBytes()) }
             }
         } else {
             val dest = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Mesh/$name")
@@ -233,16 +315,12 @@ class ConversationListFragment : Fragment() {
                 val array = JSONArray(raw ?: "[]")
                 val contacts = (0 until array.length()).map { i ->
                     val obj = array.getJSONObject(i)
-                    ContactItem(
-                        obj.getString("user_hash"), obj.getString("name"),
-                        lastMessage = "", lastTime = 0L
-                    )
+                    ContactItem(obj.getString("user_hash"), obj.getString("name"), "", 0L)
                 }
                 emptyHint.visibility = if (contacts.isEmpty()) View.VISIBLE else View.GONE
-                val adapter = ContactAdapter(contacts) { c ->
+                contactList.adapter = ContactAdapter(contacts) { c ->
                     (activity as? MainActivity)?.openConversation(c.userHash, c.name)
                 }
-                contactList.adapter = adapter
             } catch (_: Exception) {
                 statusLabel.text = "Unable to load contacts"
             }
@@ -272,9 +350,7 @@ class ContactAdapter(
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
-        val view = LayoutInflater.from(parent.context)
-            .inflate(R.layout.item_contact, parent, false)
-        return ViewHolder(view)
+        return ViewHolder(LayoutInflater.from(parent.context).inflate(R.layout.item_contact, parent, false))
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
@@ -283,7 +359,7 @@ class ContactAdapter(
         holder.nameText.text = c.name
         holder.lastMessageText.text = c.lastMessage.ifEmpty { "No messages yet" }
         holder.timeText.text = if (c.lastTime > 0)
-            SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(c.lastTime))
+            SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date(c.lastTime))
         else ""
         holder.itemView.setOnClickListener { onClick(c) }
     }

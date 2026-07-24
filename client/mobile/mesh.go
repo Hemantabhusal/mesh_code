@@ -196,6 +196,26 @@ func ContactsJSON() (string, error) {
 	return string(encoded), nil
 }
 
+// ImportContactFromJSON imports a contact directly from the JSON text
+// obtained by scanning a QR code, without writing it to a file first.
+func ImportContactFromJSON(contactJSON, displayName string) error {
+	mu.Lock()
+	defer mu.Unlock()
+
+	if csStore == nil || hstore == nil {
+		return fmt.Errorf("mesh client is not started")
+	}
+
+	card, err := contact.Parse([]byte(contactJSON))
+	if err != nil {
+		return fmt.Errorf("decode scanned contact: %w", err)
+	}
+	if err := csStore.Save(card); err != nil {
+		return fmt.Errorf("save contact: %w", err)
+	}
+	return hstore.SetContactName(card.UserHash, displayName)
+}
+
 // ImportContact reads a QR code PNG and saves the contact.
 func ImportContact(imagePath, displayName string) error {
 	mu.Lock()
