@@ -9,7 +9,7 @@
 
 namespace mesh::local_api {
 
-inline constexpr std::size_t kMaximumRegisteredClients = 2;
+inline constexpr std::size_t kMaximumRegisteredClients = 3;
 inline constexpr std::size_t kPersistentOutboundCapacity = 8;
 inline constexpr std::size_t kPersistentInboundCapacity = 12;
 inline constexpr std::size_t kPerUserInboxCapacity = 8;
