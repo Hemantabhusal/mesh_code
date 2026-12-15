@@ -64,6 +64,9 @@ type ExchangePeer struct {
 	Card  contact.Card
 	Label string
 	Nonce [16]byte
+	// NodeID is the peer's current hosting node learned at pairing time,
+	// or 0 when unknown (e.g. pairing before ever connecting to a node).
+	NodeID uint16
 }
 
 type lanHandshake struct {
@@ -72,6 +75,7 @@ type lanHandshake struct {
 	Label   string       `json:"label"`
 	Card    contact.Card `json:"card"`
 	Nonce   string       `json:"nonce"`
+	NodeID  uint16       `json:"node_id,omitempty"`
 }
 
 type LANEventKind int
@@ -95,6 +99,7 @@ type LANSession struct {
 	identity *security.Identity
 	label    string
 	nonce    [16]byte
+	nodeID   uint16
 	listener net.Listener
 	instance string
 	shortID  string
@@ -109,13 +114,14 @@ type LANSession struct {
 	cancelBrowse context.CancelFunc
 }
 
-func newLANSession(identity *security.Identity, label string, nonce [16]byte, listener net.Listener, instance string) *LANSession {
+func newLANSession(identity *security.Identity, label string, nonce [16]byte, listener net.Listener, instance string, nodeID uint16) *LANSession {
 	ownHash := identity.UserHash()
 	shortHash := ownHash[:4]
 	return &LANSession{
 		identity: identity,
 		label:    SanitizeLabel(label),
 		nonce:    nonce,
+		nodeID:   nodeID,
 		listener: listener,
 		instance: instance,
 		shortID:  hex.EncodeToString(shortHash),
@@ -128,15 +134,15 @@ func newLANSession(identity *security.Identity, label string, nonce [16]byte, li
 // ListenLAN starts a Wi-Fi Nearby session on an already-created TCP listener
 // without advertising over mDNS. Production uses StartLAN; tests use this
 // with a loopback listener to exercise the handshake deterministically.
-func ListenLAN(identity *security.Identity, label string, nonce [16]byte, listener net.Listener) *LANSession {
-	session := newLANSession(identity, label, nonce, listener, "")
+func ListenLAN(identity *security.Identity, label string, nonce [16]byte, listener net.Listener, nodeID uint16) *LANSession {
+	session := newLANSession(identity, label, nonce, listener, "", nodeID)
 	go session.serve()
 	return session
 }
 
 // StartLAN listens on TCP, advertises `_meshnearby._tcp` over mDNS, and
 // starts browsing for other Mesh clients on the same Wi-Fi LAN.
-func StartLAN(ctx context.Context, identity *security.Identity, label string, nonce [16]byte) (*LANSession, error) {
+func StartLAN(ctx context.Context, identity *security.Identity, label string, nonce [16]byte, nodeID uint16) (*LANSession, error) {
 	if identity == nil {
 		return nil, fmt.Errorf("pairing identity is required")
 	}
@@ -154,7 +160,7 @@ func StartLAN(ctx context.Context, identity *security.Identity, label string, no
 		return nil, err
 	}
 	instance := fmt.Sprintf("Mesh-%s-%s", shortID, suffix)
-	session := newLANSession(identity, label, nonce, listener, instance)
+	session := newLANSession(identity, label, nonce, listener, instance, nodeID)
 
 	text := []string{
 		"v=1",
@@ -426,7 +432,10 @@ func validateHandshakeMessage(message lanHandshake) (ExchangePeer, error) {
 	if nonceIsZero(nonce) {
 		return ExchangePeer{}, fmt.Errorf("Wi-Fi pairing nonce is zero")
 	}
-	return ExchangePeer{Card: card, Label: SanitizeLabel(message.Label), Nonce: nonce}, nil
+	if message.NodeID == ^uint16(0) {
+		return ExchangePeer{}, fmt.Errorf("invalid Wi-Fi pairing node ID")
+	}
+	return ExchangePeer{Card: card, Label: SanitizeLabel(message.Label), Nonce: nonce, NodeID: message.NodeID}, nil
 }
 
 func (s *LANSession) handleConn(conn net.Conn) {
@@ -470,6 +479,7 @@ func (s *LANSession) handleConn(conn net.Conn) {
 		response.Label = s.label
 		response.Card = contact.CardFromPublicKey(s.identity.PublicKeyBytes())
 		response.Nonce = hex.EncodeToString(s.nonce[:])
+		response.NodeID = s.nodeID
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	_ = json.NewEncoder(conn).Encode(response)
@@ -516,6 +526,7 @@ func (s *LANSession) RequestPeer(ctx context.Context, peer LANPeer) (ExchangePee
 		Label:   s.label,
 		Card:    contact.CardFromPublicKey(s.identity.PublicKeyBytes()),
 		Nonce:   hex.EncodeToString(s.nonce[:]),
+		NodeID:  s.nodeID,
 	}
 	if err := json.NewEncoder(conn).Encode(request); err != nil {
 		return ExchangePeer{}, fmt.Errorf("send nearby request: %w", err)

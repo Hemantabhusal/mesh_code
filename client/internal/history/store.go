@@ -352,10 +352,58 @@ func (s *Store) DeleteContact(peerHash string) (int64, error) {
 	if _, err := tx.Exec(`DELETE FROM contact_names WHERE user_hash = ?`, peerHash); err != nil {
 		return 0, fmt.Errorf("delete contact name: %w", err)
 	}
+	if _, err := tx.Exec(`DELETE FROM contact_nodes WHERE user_hash = ?`, peerHash); err != nil {
+		return 0, fmt.Errorf("delete contact node: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit contact deletion: %w", err)
 	}
 	return removed, nil
+}
+
+// SetContactNode records the node currently hosting a peer (1..65534). The
+// locator is learned at pairing time and from authenticated incoming packet
+// headers; it is routing metadata only and never affects encryption.
+func (s *Store) SetContactNode(userHash string, nodeID uint16) error {
+	if err := validateUserHash(userHash); err != nil {
+		return err
+	}
+	if nodeID == 0 || nodeID == ^uint16(0) {
+		return fmt.Errorf("peer node ID must be from 1 to 65534")
+	}
+	_, err := s.database.Exec(`
+		INSERT INTO contact_nodes (user_hash, node_id, updated_at_ms)
+		VALUES (?, ?, ?)
+		ON CONFLICT(user_hash) DO UPDATE SET
+			node_id = excluded.node_id,
+			updated_at_ms = excluded.updated_at_ms
+	`, strings.ToLower(userHash), int(nodeID), time.Now().UTC().UnixMilli())
+	if err != nil {
+		return fmt.Errorf("save contact node: %w", err)
+	}
+	return nil
+}
+
+// ContactNode returns the learned node ID for a peer, or 0 when unknown.
+func (s *Store) ContactNode(userHash string) (uint16, error) {
+	if err := validateUserHash(userHash); err != nil {
+		return 0, err
+	}
+	var nodeID int
+	err := s.database.QueryRow(
+		`SELECT node_id FROM contact_nodes WHERE user_hash = ?`,
+		strings.ToLower(userHash),
+	).Scan(&nodeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("load contact node: %w", err)
+	}
+	if nodeID < 0 || nodeID > int(^uint16(0)) {
+		return 0, fmt.Errorf("stored contact node %d is out of range", nodeID)
+	}
+	return uint16(nodeID), nil
 }
 
 func (s *Store) Messages(peerHash string) ([]Message, error) {
@@ -413,6 +461,11 @@ func (s *Store) initialize() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS messages_by_peer_time
 			ON messages(peer_hash, created_at_ms, id)`,
+		`CREATE TABLE IF NOT EXISTS contact_nodes (
+			user_hash TEXT PRIMARY KEY,
+			node_id INTEGER NOT NULL,
+			updated_at_ms INTEGER NOT NULL
+		)`,
 	}
 	for _, statement := range statements {
 		if _, err := s.database.Exec(statement); err != nil {

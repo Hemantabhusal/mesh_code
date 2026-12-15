@@ -42,6 +42,8 @@ type DirectService struct {
 	contacts contact.Store
 	history  *history.Store
 	node     PacketNode
+	// peerNode is only a configured fallback locator. The normal path is
+	// the per-contact NodeID learned at pairing / from incoming packets.
 	peerNode uint16
 }
 
@@ -79,6 +81,10 @@ func (s *DirectService) Send(
 	if err != nil {
 		return history.Message{}, fmt.Errorf("read recipient public key: %w", err)
 	}
+	destinationNode, err := s.resolvePeerNode(peer, sourceNode)
+	if err != nil {
+		return history.Message{}, err
+	}
 
 	outgoing, err := s.history.AddOutgoing(peer.Card.UserHash, body)
 	if err != nil {
@@ -86,6 +92,7 @@ func (s *DirectService) Send(
 	}
 	encoded, err := s.sealOutgoing(
 		sourceNode,
+		destinationNode,
 		recipientHash,
 		recipientPublicKey,
 		outgoing,
@@ -210,8 +217,18 @@ func historyState(state nodeapi.TransportState) (history.State, bool) {
 	}
 }
 
+func (s *DirectService) resolvePeerNode(peer Contact, sourceNode uint16) (uint16, error) {
+	for _, candidate := range []uint16{peer.NodeID, s.peerNode} {
+		if candidate >= 1 && candidate != ^uint16(0) && candidate != sourceNode {
+			return candidate, nil
+		}
+	}
+	return 0, fmt.Errorf("peer node unknown for this contact")
+}
+
 func (s *DirectService) sealOutgoing(
 	sourceNode uint16,
+	destinationNode uint16,
 	recipientHash security.UserHash,
 	recipientPublicKey []byte,
 	outgoing history.Message,
@@ -233,8 +250,8 @@ func (s *DirectService) sealOutgoing(
 		Type:            protocol.PacketTypeData,
 		TTL:             1,
 		SourceNode:      sourceNode,
-		DestinationNode: s.peerNode,
-		NextHopNode:     s.peerNode,
+		DestinationNode: destinationNode,
+		NextHopNode:     destinationNode,
 		MessageID:       messageID,
 		SenderHash:      protocol.SenderHash(senderHash),
 		RecipientHash:   protocol.RecipientHash(recipientHash),
@@ -306,6 +323,12 @@ func (s *DirectService) processIncoming(
 	if err != nil {
 		return incomingResult{rejected: true}, nil
 	}
+	// The sender authenticated with a known contact key and source_node is
+	// bound by HPKE associated data, so it is safe to learn/update the
+	// peer's current hosting node from this packet.
+	if err := s.history.SetContactNode(card.UserHash, packet.Header.SourceNode); err != nil {
+		return incomingResult{}, fmt.Errorf("learn peer node: %w", err)
+	}
 
 	switch packet.Header.Type {
 	case protocol.PacketTypeData:
@@ -339,7 +362,7 @@ func (s *DirectService) processData(
 	if err != nil {
 		return incomingResult{}, fmt.Errorf("store incoming message: %w", err)
 	}
-	acknowledgement, err := s.sealDeliveryAck(localNode, card, packet.Header.MessageID)
+	acknowledgement, err := s.sealDeliveryAck(localNode, packet.Header.SourceNode, card, packet.Header.MessageID)
 	if err != nil {
 		return incomingResult{}, fmt.Errorf("create delivery acknowledgement: %w", err)
 	}
@@ -385,6 +408,7 @@ func (s *DirectService) processDeliveryAck(
 
 func (s *DirectService) sealDeliveryAck(
 	localNode uint16,
+	destinationNode uint16,
 	card contact.Card,
 	messageID protocol.MessageID,
 ) ([]byte, error) {
@@ -406,8 +430,8 @@ func (s *DirectService) sealDeliveryAck(
 		Type:            protocol.PacketTypeDeliveryAck,
 		TTL:             1,
 		SourceNode:      localNode,
-		DestinationNode: s.peerNode,
-		NextHopNode:     s.peerNode,
+		DestinationNode: destinationNode,
+		NextHopNode:     destinationNode,
 		MessageID:       messageID,
 		SenderHash:      protocol.SenderHash(senderHash),
 		RecipientHash:   protocol.RecipientHash(recipientHash),
@@ -437,8 +461,9 @@ func (s *DirectService) sealDeliveryAck(
 func (s *DirectService) validIncomingHeader(localNode uint16, header protocol.Header) bool {
 	if (header.Type != protocol.PacketTypeData && header.Type != protocol.PacketTypeDeliveryAck) ||
 		header.Flags != 0 || header.TTL != 1 ||
-		header.SourceNode != s.peerNode || header.DestinationNode != localNode ||
-		header.NextHopNode != localNode {
+		header.SourceNode == 0 || header.SourceNode == ^uint16(0) ||
+		header.SourceNode == localNode ||
+		header.DestinationNode != localNode || header.NextHopNode != localNode {
 		return false
 	}
 	userHash := s.identity.UserHash()
@@ -470,7 +495,9 @@ func (s *DirectService) validateEndpoint(localNode uint16) error {
 	if localNode == 0 || localNode == ^uint16(0) {
 		return fmt.Errorf("local node ID must be 1..65534")
 	}
-	if s.peerNode == 0 || s.peerNode == ^uint16(0) || s.peerNode == localNode {
+	// The configured peer node is only a fallback locator; 0 means "learn
+	// per-contact at pairing / from incoming packets" and is valid here.
+	if s.peerNode != 0 && (s.peerNode == ^uint16(0) || s.peerNode == localNode) {
 		return fmt.Errorf("direct peer node ID must identify another node")
 	}
 	return nil

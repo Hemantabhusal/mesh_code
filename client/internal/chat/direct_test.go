@@ -164,6 +164,73 @@ func TestDirectServiceEncryptedRoundTripAndReplayRejection(t *testing.T) {
 	}
 }
 
+func TestDirectServiceLearnsPeerNodeAndUsesContactLocator(t *testing.T) {
+	sender, recipient, senderService, recipientService, senderHistory, recipientHistory, node := newDirectPair(t)
+	defer senderHistory.Close()
+	defer recipientHistory.Close()
+
+	recipientCard := contact.NewCard(recipient)
+	senderCard := contact.NewCard(sender)
+	if _, err := senderService.Send(context.Background(), 1,
+		Contact{Card: recipientCard, Name: "Recipient"}, "locator hello"); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	dataPacket := append([]byte(nil), node.sent[0]...)
+	node.pullBatches = [][][]byte{{dataPacket}, nil}
+	if _, err := recipientService.Sync(context.Background(), 4); err != nil {
+		t.Fatalf("recipient Sync() error = %v", err)
+	}
+	learned, err := recipientHistory.ContactNode(senderCard.UserHash)
+	if err != nil {
+		t.Fatalf("ContactNode(sender) error = %v", err)
+	}
+	if learned != 1 {
+		t.Fatalf("recipient learned sender node = %d, want 1", learned)
+	}
+
+	ackPacket := append([]byte(nil), node.sent[1]...)
+	node.pullBatches = [][][]byte{{ackPacket}, nil}
+	if _, err := senderService.Sync(context.Background(), 1); err != nil {
+		t.Fatalf("sender Sync() error = %v", err)
+	}
+	learned, err = senderHistory.ContactNode(recipientCard.UserHash)
+	if err != nil {
+		t.Fatalf("ContactNode(recipient) error = %v", err)
+	}
+	if learned != 4 {
+		t.Fatalf("sender learned recipient node = %d, want 4", learned)
+	}
+
+	// Per-contact locator wins over the configured fallback peer node (4).
+	if _, err := senderService.Send(context.Background(), 1,
+		Contact{Card: recipientCard, Name: "Recipient", NodeID: 7}, "via locator"); err != nil {
+		t.Fatalf("Send() with contact locator error = %v", err)
+	}
+	header, err := protocol.UnmarshalPacket(node.sent[len(node.sent)-1])
+	if err != nil {
+		t.Fatalf("UnmarshalPacket() error = %v", err)
+	}
+	if header.Header.DestinationNode != 7 || header.Header.NextHopNode != 7 {
+		t.Fatalf("packet destination = %d/%d, want contact locator 7", header.Header.DestinationNode, header.Header.NextHopNode)
+	}
+
+	// With neither a contact locator nor a configured fallback, Send fails
+	// before storing an outgoing message.
+	zeroFallback := NewDirectService(sender, contact.NewStore(t.TempDir()), senderHistory, node, 0)
+	if _, err := zeroFallback.Send(context.Background(), 1,
+		Contact{Card: recipientCard, Name: "Recipient"}, "nowhere"); err == nil ||
+		!strings.Contains(err.Error(), "peer node unknown") {
+		t.Fatalf("Send() without locator error = %v, want peer node unknown", err)
+	}
+	messages, err := senderHistory.Messages(recipientCard.UserHash)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("stored messages = %d, want 2 (failed send stored nothing)", len(messages))
+	}
+}
+
 func TestDirectServiceCreatesAndVerifiesAuthenticatedDeliveryAck(t *testing.T) {
 	sender, recipient, senderService, recipientService, senderHistory, recipientHistory, node := newDirectPair(t)
 	defer senderHistory.Close()

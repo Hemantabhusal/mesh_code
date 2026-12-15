@@ -16,6 +16,7 @@ import (
 const (
 	NodeURLPreferenceKey    = "node.url"
 	PeerNodeIDPreferenceKey = "node.peer_id"
+	OwnNodeIDPreferenceKey  = "node.own_id"
 	DefaultNodeURL          = "http://192.168.4.1"
 )
 
@@ -81,7 +82,7 @@ func (w *Window) openNodeSettings() {
 		"Cancel",
 		[]*widget.FormItem{
 			widget.NewFormItem("Node URL", urlEntry),
-			widget.NewFormItem("Peer Node ID", peerEntry),
+			widget.NewFormItem("Peer Node ID (fallback)", peerEntry),
 		},
 		func(confirmed bool) {
 			if !confirmed {

@@ -149,6 +149,58 @@ func TestAddContactCardMakesNamedConversationAvailable(t *testing.T) {
 	}
 }
 
+func TestContactNodeLocatorRoundTrip(t *testing.T) {
+	directory := t.TempDir()
+	historyStore, err := history.Open(directory)
+	if err != nil {
+		t.Fatalf("history.Open() error = %v", err)
+	}
+	defer historyStore.Close()
+	service := NewService(contact.NewStore(directory), historyStore)
+
+	identity, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity() error = %v", err)
+	}
+	card := contact.NewCard(identity)
+	if _, err := service.AddContactCard(card, "Locator Peer"); err != nil {
+		t.Fatalf("AddContactCard() error = %v", err)
+	}
+	contacts, err := service.Contacts()
+	if err != nil {
+		t.Fatalf("Contacts() error = %v", err)
+	}
+	if len(contacts) != 1 || contacts[0].NodeID != 0 {
+		t.Fatalf("contacts before locator = %#v, want NodeID 0", contacts)
+	}
+	if err := service.SetContactNode(card.UserHash, 4); err != nil {
+		t.Fatalf("SetContactNode() error = %v", err)
+	}
+	contacts, err = service.Contacts()
+	if err != nil {
+		t.Fatalf("Contacts() error = %v", err)
+	}
+	if len(contacts) != 1 || contacts[0].NodeID != 4 {
+		t.Fatalf("contacts after locator = %#v, want NodeID 4", contacts)
+	}
+	if err := service.SetContactNode(card.UserHash, 0); err == nil {
+		t.Fatal("SetContactNode() accepted node 0")
+	}
+	// Deleting messages keeps the locator; deleting the user removes it.
+	if _, err := service.DeleteMessages(card.UserHash); err != nil {
+		t.Fatalf("DeleteMessages() error = %v", err)
+	}
+	if nodeID, err := historyStore.ContactNode(card.UserHash); err != nil || nodeID != 4 {
+		t.Fatalf("ContactNode after DeleteMessages = %d, %v; want 4", nodeID, err)
+	}
+	if err := service.DeleteContact(card.UserHash); err != nil {
+		t.Fatalf("DeleteContact() error = %v", err)
+	}
+	if nodeID, err := historyStore.ContactNode(card.UserHash); err != nil || nodeID != 0 {
+		t.Fatalf("ContactNode after DeleteContact = %d, %v; want 0", nodeID, err)
+	}
+}
+
 func TestDeleteMessagesAndDeleteContactAffectOnlyLocalData(t *testing.T) {
 	directory := t.TempDir()
 	historyStore, err := history.Open(directory)

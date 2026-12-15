@@ -13,6 +13,9 @@ import (
 type Contact struct {
 	Card contact.Card
 	Name string
+	// NodeID is the node currently hosting this peer, learned at pairing
+	// time and from authenticated incoming packets. Zero means unknown.
+	NodeID uint16
 }
 
 type Service struct {
@@ -92,12 +95,21 @@ func (s *Service) Contacts() ([]Contact, error) {
 		if err != nil {
 			return nil, fmt.Errorf("load name for contact %s: %w", card.UserHash, err)
 		}
-		contacts = append(contacts, Contact{Card: card, Name: name})
+		nodeID, err := s.history.ContactNode(card.UserHash)
+		if err != nil {
+			return nil, fmt.Errorf("load node for contact %s: %w", card.UserHash, err)
+		}
+		contacts = append(contacts, Contact{Card: card, Name: name, NodeID: nodeID})
 	}
 	sort.SliceStable(contacts, func(left, right int) bool {
 		return contacts[left].Name < contacts[right].Name
 	})
 	return contacts, nil
+}
+
+// SetContactNode records a peer's current hosting node (learned locator).
+func (s *Service) SetContactNode(userHash string, nodeID uint16) error {
+	return s.history.SetContactNode(userHash, nodeID)
 }
 
 // DeleteMessages removes the local conversation with one peer (both

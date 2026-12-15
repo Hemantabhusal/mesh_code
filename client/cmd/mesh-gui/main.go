@@ -95,16 +95,16 @@ func buildNodeEndpoints(
 	if err != nil {
 		return nil, nil, err
 	}
-	var direct gui.DirectMessenger
-	if peerNodeID != 0 {
-		direct = chat.NewDirectService(
-			client.identity,
-			contact.NewStore(profileDirectory),
-			client.history,
-			nodeClient,
-			peerNodeID,
-		)
-	}
+	// Direct messaging is always available: the destination node is
+	// resolved per contact from its learned locator, with peerNodeID
+	// (env/settings, possibly 0) kept only as a fallback.
+	direct := chat.NewDirectService(
+		client.identity,
+		contact.NewStore(profileDirectory),
+		client.history,
+		nodeClient,
+		peerNodeID,
+	)
 	return nodeClient, direct, nil
 }
 

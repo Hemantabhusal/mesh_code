@@ -11,7 +11,7 @@ import (
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
 )
 
-func loopbackLANSession(t *testing.T, identity *security.Identity, label string) (*LANSession, LANPeer, [16]byte) {
+func loopbackLANSession(t *testing.T, identity *security.Identity, label string, nodeID uint16) (*LANSession, LANPeer, [16]byte) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -21,7 +21,7 @@ func loopbackLANSession(t *testing.T, identity *security.Identity, label string)
 	if err != nil {
 		t.Fatalf("NewNonce() error = %v", err)
 	}
-	session := ListenLAN(identity, label, nonce, listener)
+	session := ListenLAN(identity, label, nonce, listener, nodeID)
 	t.Cleanup(session.Close)
 	port := listener.Addr().(*net.TCPAddr).Port
 	peer := LANPeer{
@@ -54,8 +54,8 @@ func respondToFirstRequest(t *testing.T, session *LANSession, accept bool) Excha
 func TestLANHandshakeAcceptExchangesCards(t *testing.T) {
 	identityA := testIdentity(t)
 	identityB := testIdentity(t)
-	sessionA, _, nonceA := loopbackLANSession(t, identityA, "alice-laptop")
-	sessionB, peerB, nonceB := loopbackLANSession(t, identityB, "bob-laptop")
+	sessionA, _, nonceA := loopbackLANSession(t, identityA, "alice-laptop", 1)
+	sessionB, peerB, nonceB := loopbackLANSession(t, identityB, "bob-laptop", 4)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -78,22 +78,23 @@ func TestLANHandshakeAcceptExchangesCards(t *testing.T) {
 		if got.exchange.Card != contact.NewCard(identityB) {
 			t.Fatalf("response card = %#v, want Bob card", got.exchange.Card)
 		}
-		if got.exchange.Nonce != nonceB || got.exchange.Label != "bob-laptop" {
-			t.Fatalf("response exchange = %#v", got.exchange)
+		if got.exchange.Nonce != nonceB || got.exchange.Label != "bob-laptop" || got.exchange.NodeID != 4 {
+			t.Fatalf("response exchange = %#v, want Bob nonce/label/node 4", got.exchange)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for handshake response")
 	}
-	if requestSeenByB.Card != contact.NewCard(identityA) || requestSeenByB.Nonce != nonceA {
-		t.Fatalf("request seen by Bob = %#v, want Alice card/nonce", requestSeenByB)
+	if requestSeenByB.Card != contact.NewCard(identityA) || requestSeenByB.Nonce != nonceA ||
+		requestSeenByB.NodeID != 1 {
+		t.Fatalf("request seen by Bob = %#v, want Alice card/nonce/node 1", requestSeenByB)
 	}
 }
 
 func TestLANHandshakeReject(t *testing.T) {
 	identityA := testIdentity(t)
 	identityB := testIdentity(t)
-	sessionA, _, _ := loopbackLANSession(t, identityA, "alice-laptop")
-	sessionB, peerB, _ := loopbackLANSession(t, identityB, "bob-laptop")
+	sessionA, _, _ := loopbackLANSession(t, identityA, "alice-laptop", 1)
+	sessionB, peerB, _ := loopbackLANSession(t, identityB, "bob-laptop", 4)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

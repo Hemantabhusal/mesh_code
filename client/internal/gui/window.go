@@ -56,6 +56,7 @@ type Window struct {
 	showingChat              bool
 	nodeURL                  string
 	peerNodeID               uint16
+	ownNodeID                uint16
 	applyNodeConfig          NodeConfigApplier
 	identity                 *security.Identity
 	service                  *chat.Service
@@ -131,6 +132,12 @@ func newWindowWithDeviceMode(
 ) (*Window, error) {
 	application := fyne.CurrentApp()
 	appearance := restoreAppearance(application)
+	var savedOwnNodeID uint16
+	if application != nil {
+		if saved := application.Preferences().Int(OwnNodeIDPreferenceKey); saved > 0 && saved < int(^uint16(0)) {
+			savedOwnNodeID = uint16(saved)
+		}
+	}
 	contacts, err := service.Contacts()
 	if err != nil {
 		return nil, err
@@ -151,6 +158,7 @@ func newWindowWithDeviceMode(
 		isMobile:         isMobile,
 		appearance:       appearance,
 		nodeURL:          DefaultNodeURL,
+		ownNodeID:        savedOwnNodeID,
 		identity:         identity,
 		service:          service,
 		node:             node,
@@ -316,6 +324,10 @@ func (w *Window) startNodeConnection(syncAfterConnect bool) {
 			w.connectionDot.Refresh()
 			w.connectionStatus.SetText(fmt.Sprintf("Node %d connected", status.NodeID))
 			w.connectedNodeID = status.NodeID
+			w.ownNodeID = status.NodeID
+			if w.application != nil {
+				w.application.Preferences().SetInt(OwnNodeIDPreferenceKey, int(status.NodeID))
+			}
 			if w.direct != nil && !w.syncInProgress {
 				w.checkButton.Enable()
 			}

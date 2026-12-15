@@ -53,8 +53,12 @@ func (w *Window) toggleNearby() {
 	w.status.SetText("Starting Nearby Wi-Fi… Both laptops must join the same Wi-Fi or hotspot.")
 	w.showNearbyDialog()
 	label := w.nearbyLabel()
+	ownNodeID := w.connectedNodeID
+	if ownNodeID == 0 {
+		ownNodeID = w.ownNodeID
+	}
 	go func() {
-		session, err := discovery.StartLAN(ctx, w.identity, label, nonce)
+		session, err := discovery.StartLAN(ctx, w.identity, label, nonce, ownNodeID)
 		fyne.Do(func() {
 			if generation != w.nearbyGeneration || !w.nearbyActive {
 				if session != nil {
@@ -406,6 +410,12 @@ func (w *Window) showPairingCodeDialogExchange(peer discovery.ExchangePeer, intr
 			if err != nil {
 				w.showError(err)
 				return
+			}
+			if peer.NodeID > 0 {
+				if err := w.service.SetContactNode(card.UserHash, peer.NodeID); err != nil {
+					w.showError(err)
+					return
+				}
 			}
 			if err := w.reloadContacts(imported.Card.UserHash); err != nil {
 				w.showError(err)
