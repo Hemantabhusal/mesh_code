@@ -1,9 +1,11 @@
 package gui
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"image/color"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -25,8 +27,10 @@ import (
 )
 
 const (
-	nodeConnectionTimeout     = 4 * time.Second
-	messageBubbleMinimumWidth = 280
+	nodeConnectionTimeout           = 4 * time.Second
+	messageBubbleMinimumWidth       = 280
+	mobileMessageBubbleMinimumWidth = 180
+	maxQRImageBytes                 = 16 << 20
 )
 
 type NodeConnector interface {
@@ -42,8 +46,18 @@ type DirectMessenger interface {
 type Window struct {
 	window                   fyne.Window
 	application              fyne.App
+	isMobile                 bool
 	appearance               appearanceMode
 	appearanceButton         *widget.Button
+	settingsButton           *widget.Button
+	backButton               *widget.Button
+	mobileRoot               *fyne.Container
+	contactsPane             fyne.CanvasObject
+	chatPane                 fyne.CanvasObject
+	showingChat              bool
+	nodeURL                  string
+	peerNodeID               uint16
+	applyNodeConfig          NodeConfigApplier
 	identity                 *security.Identity
 	service                  *chat.Service
 	node                     NodeConnector
@@ -81,6 +95,28 @@ func NewWindow(
 	nodeSessionID string,
 	direct DirectMessenger,
 ) (*Window, error) {
+	return newWindowWithDeviceMode(
+		window,
+		identity,
+		service,
+		profileDirectory,
+		node,
+		nodeSessionID,
+		direct,
+		fyne.CurrentDevice().IsMobile(),
+	)
+}
+
+func newWindowWithDeviceMode(
+	window fyne.Window,
+	identity *security.Identity,
+	service *chat.Service,
+	profileDirectory string,
+	node NodeConnector,
+	nodeSessionID string,
+	direct DirectMessenger,
+	isMobile bool,
+) (*Window, error) {
 	application := fyne.CurrentApp()
 	appearance := restoreAppearance(application)
 	contacts, err := service.Contacts()
@@ -99,7 +135,9 @@ func NewWindow(
 	view := &Window{
 		window:           window,
 		application:      application,
+		isMobile:         isMobile,
 		appearance:       appearance,
+		nodeURL:          DefaultNodeURL,
 		identity:         identity,
 		service:          service,
 		node:             node,
@@ -126,11 +164,15 @@ func NewWindow(
 	view.checkButton = widget.NewButtonWithIcon("Sync now", theme.ViewRefreshIcon(), view.checkMessages)
 	view.checkButton.Disable()
 	view.appearanceButton = widget.NewButtonWithIcon("", theme.ColorPaletteIcon(), view.toggleAppearance)
+	view.settingsButton = widget.NewButtonWithIcon("", theme.SettingsIcon(), view.openNodeSettings)
+	view.backButton = widget.NewButtonWithIcon("Back", theme.NavigateBackIcon(), view.showMobileContacts)
 
 	window.SetContent(view.content())
-	window.Resize(fyne.NewSize(1080, 720))
+	if !isMobile {
+		window.Resize(fyne.NewSize(1080, 720))
+	}
 	view.refreshContactList()
-	if len(view.contacts) > 0 {
+	if !isMobile && len(view.contacts) > 0 {
 		view.selectContact(0)
 	}
 	view.startNodeConnection(false)
@@ -146,7 +188,8 @@ func (w *Window) content() fyne.CanvasObject {
 	tagline := widget.NewLabel("Offline LoRa messenger")
 	tagline.Importance = widget.LowImportance
 	contactsTitle := widget.NewLabelWithStyle("Conversations", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	identityRow := container.NewBorder(nil, nil, nil, w.appearanceButton, w.identityStatus)
+	topControls := container.NewHBox(w.settingsButton, w.appearanceButton)
+	identityRow := container.NewBorder(nil, nil, nil, topControls, w.identityStatus)
 	leftHeader := container.NewVBox(
 		brand,
 		tagline,
@@ -157,16 +200,46 @@ func (w *Window) content() fyne.CanvasObject {
 	)
 	leftScroll := container.NewVScroll(w.contactList)
 	leftPanel := container.NewBorder(leftHeader, nil, nil, nil, leftScroll)
+
+	w.connectionDot.Resize(fyne.NewSize(10, 10))
+	w.status.Wrapping = fyne.TextWrapWord
+	composerRow := container.NewBorder(nil, nil, nil, w.sendButton, w.composer)
+
+	if w.isMobile {
+		connectionRow := container.NewBorder(
+			nil,
+			nil,
+			nil,
+			w.checkButton,
+			container.NewHBox(w.connectionDot, w.connectionStatus),
+		)
+		topBar := container.NewVBox(
+			container.NewPadded(container.NewVBox(connectionRow, w.status)),
+			widget.NewSeparator(),
+		)
+		w.contactsPane = container.NewPadded(leftPanel)
+
+		chatHeader := container.NewBorder(nil, nil, w.backButton, nil, w.conversationName)
+		chatBottom := container.NewVBox(widget.NewSeparator(), composerRow)
+		w.chatPane = container.NewBorder(
+			container.NewPadded(chatHeader),
+			container.NewPadded(chatBottom),
+			nil,
+			nil,
+			w.conversationView,
+		)
+
+		w.mobileRoot = container.NewStack(w.contactsPane)
+		w.showingChat = false
+		return container.NewBorder(topBar, nil, nil, nil, w.mobileRoot)
+	}
+
 	leftSize := canvas.NewRectangle(color.Transparent)
 	leftSize.SetMinSize(fyne.NewSize(280, 0))
 	left := container.NewStack(leftSize, container.NewPadded(leftPanel))
 
-	w.connectionDot.Resize(fyne.NewSize(10, 10))
 	connectionStatus := container.NewHBox(w.connectionDot, w.connectionStatus, w.checkButton)
 	header := container.NewBorder(nil, nil, nil, connectionStatus, w.conversationName)
-
-	w.status.Wrapping = fyne.TextWrapWord
-	composerRow := container.NewBorder(nil, nil, nil, w.sendButton, w.composer)
 	bottom := container.NewVBox(widget.NewSeparator(), w.status, composerRow)
 	right := container.NewBorder(container.NewPadded(header), container.NewPadded(bottom), nil, nil, w.conversationView)
 
@@ -271,6 +344,27 @@ func (w *Window) selectContact(index int) {
 	}
 	w.status.SetText("")
 	w.refreshConversation()
+	if w.isMobile {
+		w.showMobileChat()
+	}
+}
+
+func (w *Window) showMobileChat() {
+	if !w.isMobile || w.mobileRoot == nil || w.chatPane == nil {
+		return
+	}
+	w.showingChat = true
+	w.mobileRoot.Objects = []fyne.CanvasObject{w.chatPane}
+	w.mobileRoot.Refresh()
+}
+
+func (w *Window) showMobileContacts() {
+	if !w.isMobile || w.mobileRoot == nil || w.contactsPane == nil {
+		return
+	}
+	w.showingChat = false
+	w.mobileRoot.Objects = []fyne.CanvasObject{w.contactsPane}
+	w.mobileRoot.Refresh()
 }
 
 func (w *Window) sendCurrent() {
@@ -408,14 +502,22 @@ func (w *Window) refreshConversation() {
 		w.status.SetText(err.Error())
 		return
 	}
+	minWidth := float32(messageBubbleMinimumWidth)
+	if w.isMobile {
+		minWidth = mobileMessageBubbleMinimumWidth
+	}
 	for _, message := range messages {
-		w.conversation.Add(messageBubble(message))
+		w.conversation.Add(messageBubbleWithMinWidth(message, minWidth))
 	}
 	w.conversation.Refresh()
 	w.conversationView.ScrollToBottom()
 }
 
 func messageBubble(message history.Message) fyne.CanvasObject {
+	return messageBubbleWithMinWidth(message, messageBubbleMinimumWidth)
+}
+
+func messageBubbleWithMinWidth(message history.Message, minWidth float32) fyne.CanvasObject {
 	body := widget.NewLabel(message.Body)
 	body.Wrapping = fyne.TextWrapWord
 	state := widget.NewLabel(formatMessageMeta(message))
@@ -428,7 +530,7 @@ func messageBubble(message history.Message) fyne.CanvasObject {
 	background.CornerRadius = 12
 	background.StrokeColor = theme.Color(theme.ColorNameSeparator)
 	background.StrokeWidth = 1
-	background.SetMinSize(fyne.NewSize(messageBubbleMinimumWidth, 0))
+	background.SetMinSize(fyne.NewSize(minWidth, 0))
 	bubble := container.NewStack(
 		background,
 		container.NewPadded(container.NewVBox(body, state)),
@@ -479,18 +581,31 @@ func (w *Window) openContactImage() {
 		if reader == nil {
 			return
 		}
-		path := reader.URI().Path()
-		if err := reader.Close(); err != nil {
-			w.showError(err)
+		imageData, readErr := io.ReadAll(io.LimitReader(reader, maxQRImageBytes+1))
+		closeErr := reader.Close()
+		if readErr != nil {
+			w.showError(fmt.Errorf("read QR image: %w", readErr))
 			return
 		}
-		w.requestContactName(path)
+		if closeErr != nil {
+			w.showError(closeErr)
+			return
+		}
+		if len(imageData) == 0 {
+			w.showError(fmt.Errorf("selected QR image is empty"))
+			return
+		}
+		if len(imageData) > maxQRImageBytes {
+			w.showError(fmt.Errorf("selected QR image exceeds %d MB", maxQRImageBytes/(1<<20)))
+			return
+		}
+		w.requestContactName(imageData)
 	}, w.window)
 	picker.SetFilter(storage.NewExtensionFileFilter([]string{".png", ".jpg", ".jpeg"}))
 	picker.Show()
 }
 
-func (w *Window) requestContactName(imagePath string) {
+func (w *Window) requestContactName(imageData []byte) {
 	name := widget.NewEntry()
 	name.SetPlaceHolder("Contact name")
 	form := dialog.NewForm(
@@ -502,7 +617,7 @@ func (w *Window) requestContactName(imagePath string) {
 			if !confirmed {
 				return
 			}
-			imported, err := w.service.ImportContact(imagePath, name.Text)
+			imported, err := w.service.ImportContactFromReader(bytes.NewReader(imageData), name.Text)
 			if err != nil {
 				w.showError(err)
 				return
@@ -515,7 +630,9 @@ func (w *Window) requestContactName(imagePath string) {
 		},
 		w.window,
 	)
-	form.Resize(fyne.NewSize(420, 180))
+	if !w.isMobile {
+		form.Resize(fyne.NewSize(420, 180))
+	}
 	form.Show()
 }
 
@@ -545,7 +662,11 @@ func (w *Window) showOwnQR() {
 	}
 	qrImage := canvas.NewImageFromFile(path)
 	qrImage.FillMode = canvas.ImageFillContain
-	qrImage.SetMinSize(fyne.NewSize(340, 340))
+	qrSize := float32(340)
+	if w.isMobile {
+		qrSize = 260
+	}
+	qrImage.SetMinSize(fyne.NewSize(qrSize, qrSize))
 	dialog.NewCustomConfirm(
 		"My Contact QR",
 		"Save PNG",

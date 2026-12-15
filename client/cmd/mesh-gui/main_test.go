@@ -5,6 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"fyne.io/fyne/v2/test"
+
+	"github.com/Hemantabhusal/mesh_code/client/internal/gui"
 )
 
 func TestConfiguredProfileDirectoryUsesExplicitPath(t *testing.T) {
@@ -121,5 +125,61 @@ func TestNodeConnectionConfiguration(t *testing.T) {
 	decoded, err := hex.DecodeString(sessionID)
 	if err != nil || len(decoded) != 16 {
 		t.Fatalf("session ID = %q, want 16 random bytes as hex", sessionID)
+	}
+}
+
+func TestResolveNodeSettingsFallsBackToPreferences(t *testing.T) {
+	application := test.NewApp()
+	defer application.Quit()
+
+	prefs := application.Preferences()
+	prefs.SetString(gui.NodeURLPreferenceKey, "http://192.168.4.9")
+	prefs.SetInt(gui.PeerNodeIDPreferenceKey, 4)
+
+	t.Setenv(nodeURLEnvironment, "")
+	t.Setenv(directPeerNodeEnvironment, "")
+	if got := resolveNodeURL(prefs); got != "http://192.168.4.9" {
+		t.Fatalf("resolveNodeURL() = %q, want saved preference", got)
+	}
+	peerID, err := resolvePeerNodeID(prefs)
+	if err != nil || peerID != 4 {
+		t.Fatalf("resolvePeerNodeID() = %d, %v; want 4, nil", peerID, err)
+	}
+
+	// Environment variables keep precedence on desktop launches.
+	t.Setenv(nodeURLEnvironment, "http://192.168.4.2")
+	t.Setenv(directPeerNodeEnvironment, "2")
+	if got := resolveNodeURL(prefs); got != "http://192.168.4.2" {
+		t.Fatalf("resolveNodeURL() with env = %q, want env override", got)
+	}
+	peerID, err = resolvePeerNodeID(prefs)
+	if err != nil || peerID != 2 {
+		t.Fatalf("resolvePeerNodeID() with env = %d, %v; want 2, nil", peerID, err)
+	}
+}
+
+func TestResolveProfileDirectoryUsesMobileStorageWhenUnset(t *testing.T) {
+	t.Setenv(profileDirectoryEnvironment, "")
+	sandboxRoot := filepath.Join(t.TempDir(), "sandbox")
+
+	got, err := resolveProfileDirectoryForDevice(sandboxRoot, true)
+	if err != nil {
+		t.Fatalf("resolveProfileDirectoryForDevice(mobile) error = %v", err)
+	}
+	want := filepath.Join(sandboxRoot, "profile")
+	if got != want {
+		t.Fatalf("resolveProfileDirectoryForDevice(mobile) = %q, want %q", got, want)
+	}
+
+	desktopGot, err := resolveProfileDirectoryForDevice(sandboxRoot, false)
+	if err != nil {
+		t.Fatalf("resolveProfileDirectoryForDevice(desktop) error = %v", err)
+	}
+	desktopWant, err := configuredProfileDirectory()
+	if err != nil {
+		t.Fatalf("configuredProfileDirectory() error = %v", err)
+	}
+	if desktopGot != desktopWant {
+		t.Fatalf("resolveProfileDirectoryForDevice(desktop) = %q, want %q", desktopGot, desktopWant)
 	}
 }

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/chat"
@@ -24,7 +24,7 @@ const (
 	nodeURLEnvironment          = "MESH_NODE_URL"
 	directPeerNodeEnvironment   = "MESH_DIRECT_PEER_NODE_ID"
 	profileDirectoryEnvironment = "MESH_PROFILE_DIR"
-	defaultNodeURL              = "http://192.168.4.1"
+	defaultNodeURL              = gui.DefaultNodeURL
 )
 
 type localClient struct {
@@ -34,7 +34,8 @@ type localClient struct {
 }
 
 func main() {
-	profileDirectory, err := configuredProfileDirectory()
+	application := app.NewWithID("np.edu.ioe.meshclient")
+	profileDirectory, err := resolveProfileDirectory(application)
 	if err != nil {
 		exitWithError("configure client profile", err)
 	}
@@ -44,9 +45,13 @@ func main() {
 	}
 	defer client.Close()
 
-	application := app.NewWithID("np.edu.ioe.mesh-client")
 	window := application.NewWindow("Mesh")
-	nodeClient, err := nodeapi.New(configuredNodeURL(), nil)
+	nodeURL := resolveNodeURL(application.Preferences())
+	peerNodeID, err := resolvePeerNodeID(application.Preferences())
+	if err != nil {
+		exitWithError("configure direct peer node", err)
+	}
+	nodeClient, direct, err := buildNodeEndpoints(client, profileDirectory, nodeURL, peerNodeID)
 	if err != nil {
 		exitWithError("configure local node", err)
 	}
@@ -54,20 +59,7 @@ func main() {
 	if err != nil {
 		exitWithError("create client session", err)
 	}
-	peerNodeID, err := configuredPeerNodeID()
-	if err != nil {
-		exitWithError("configure direct peer node", err)
-	}
-	var direct gui.DirectMessenger
-	if peerNodeID != 0 {
-		direct = chat.NewDirectService(
-			client.identity,
-			contact.NewStore(profileDirectory),
-			client.history,
-			nodeClient,
-			peerNodeID,
-		)
-	}
+
 	view, err := gui.NewWindow(
 		window,
 		client.identity,
@@ -80,9 +72,59 @@ func main() {
 	if err != nil {
 		exitWithError("create desktop window", err)
 	}
+	view.ConfigureNodeSettings(
+		nodeURL,
+		peerNodeID,
+		func(updatedURL string, updatedPeerNodeID uint16) (gui.NodeConnector, gui.DirectMessenger, error) {
+			return buildNodeEndpoints(client, profileDirectory, updatedURL, updatedPeerNodeID)
+		},
+	)
 	view.StartAutomaticSync()
 	defer view.StopAutomaticSync()
 	window.ShowAndRun()
+}
+
+func buildNodeEndpoints(
+	client *localClient,
+	profileDirectory string,
+	nodeURL string,
+	peerNodeID uint16,
+) (gui.NodeConnector, gui.DirectMessenger, error) {
+	nodeClient, err := nodeapi.New(nodeURL, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	var direct gui.DirectMessenger
+	if peerNodeID != 0 {
+		direct = chat.NewDirectService(
+			client.identity,
+			contact.NewStore(profileDirectory),
+			client.history,
+			nodeClient,
+			peerNodeID,
+		)
+	}
+	return nodeClient, direct, nil
+}
+
+func resolveProfileDirectory(application fyne.App) (string, error) {
+	storageRoot := ""
+	if application != nil && application.Storage() != nil {
+		if rootURI := application.Storage().RootURI(); rootURI != nil {
+			storageRoot = rootURI.Path()
+		}
+	}
+	return resolveProfileDirectoryForDevice(storageRoot, fyne.CurrentDevice().IsMobile())
+}
+
+func resolveProfileDirectoryForDevice(storageRoot string, isMobile bool) (string, error) {
+	if strings.TrimSpace(os.Getenv(profileDirectoryEnvironment)) != "" {
+		return configuredProfileDirectory()
+	}
+	if isMobile && strings.TrimSpace(storageRoot) != "" {
+		return filepath.Join(filepath.Clean(storageRoot), "profile"), nil
+	}
+	return configuredProfileDirectory()
 }
 
 func configuredProfileDirectory() (string, error) {
@@ -102,16 +144,43 @@ func configuredProfileDirectory() (string, error) {
 	return filepath.Join(configDirectory, "mesh-client"), nil
 }
 
+func resolvePeerNodeID(preferences fyne.Preferences) (uint16, error) {
+	if strings.TrimSpace(os.Getenv(directPeerNodeEnvironment)) != "" {
+		return configuredPeerNodeID()
+	}
+	if preferences != nil {
+		saved := preferences.Int(gui.PeerNodeIDPreferenceKey)
+		if saved > 0 && saved < int(^uint16(0)) {
+			return uint16(saved), nil
+		}
+	}
+	return 0, nil
+}
+
 func configuredPeerNodeID() (uint16, error) {
 	configured := strings.TrimSpace(os.Getenv(directPeerNodeEnvironment))
 	if configured == "" {
 		return 0, nil
 	}
-	parsed, err := strconv.ParseUint(configured, 10, 16)
-	if err != nil || parsed == 0 || parsed == uint64(^uint16(0)) {
+	peerID, err := gui.ParsePeerNodeID(configured)
+	if err != nil {
 		return 0, fmt.Errorf("%s must be a node ID from 1 to 65534", directPeerNodeEnvironment)
 	}
-	return uint16(parsed), nil
+	return peerID, nil
+}
+
+func resolveNodeURL(preferences fyne.Preferences) string {
+	if strings.TrimSpace(os.Getenv(nodeURLEnvironment)) != "" {
+		return configuredNodeURL()
+	}
+	if preferences != nil {
+		if saved := strings.TrimSpace(preferences.String(gui.NodeURLPreferenceKey)); saved != "" {
+			if clean, err := gui.ValidateNodeURL(saved); err == nil {
+				return clean
+			}
+		}
+	}
+	return defaultNodeURL
 }
 
 func configuredNodeURL() string {

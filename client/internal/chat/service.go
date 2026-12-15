@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -24,18 +25,43 @@ func NewService(contacts contact.Store, historyStore *history.Store) *Service {
 }
 
 func (s *Service) ImportContact(imagePath, displayName string) (Contact, error) {
-	displayName = strings.TrimSpace(displayName)
-	if displayName == "" {
-		return Contact{}, fmt.Errorf("contact name cannot be empty")
-	}
-	if len([]rune(displayName)) > 64 {
-		return Contact{}, fmt.Errorf("contact name exceeds 64 characters")
+	validatedName, err := validateContactDisplayName(displayName)
+	if err != nil {
+		return Contact{}, err
 	}
 
 	card, err := contact.ReadQRImage(imagePath)
 	if err != nil {
 		return Contact{}, err
 	}
+	return s.saveImportedContact(card, validatedName)
+}
+
+func (s *Service) ImportContactFromReader(reader io.Reader, displayName string) (Contact, error) {
+	validatedName, err := validateContactDisplayName(displayName)
+	if err != nil {
+		return Contact{}, err
+	}
+
+	card, err := contact.ReadQRImageFromReader(reader)
+	if err != nil {
+		return Contact{}, err
+	}
+	return s.saveImportedContact(card, validatedName)
+}
+
+func validateContactDisplayName(displayName string) (string, error) {
+	displayName = strings.TrimSpace(displayName)
+	if displayName == "" {
+		return "", fmt.Errorf("contact name cannot be empty")
+	}
+	if len([]rune(displayName)) > 64 {
+		return "", fmt.Errorf("contact name exceeds 64 characters")
+	}
+	return displayName, nil
+}
+
+func (s *Service) saveImportedContact(card contact.Card, displayName string) (Contact, error) {
 	if err := s.contacts.Save(card); err != nil {
 		return Contact{}, err
 	}

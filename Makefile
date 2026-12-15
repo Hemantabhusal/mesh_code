@@ -1,7 +1,7 @@
 NODE ?= node_a
 PORT ?=
 
-.PHONY: test vet gui firmware check-port firmware-upload firmware-monitor firmware-protocol firmware-routing firmware-local-api verify
+.PHONY: test vet gui android ios firmware check-port firmware-upload firmware-monitor firmware-protocol firmware-routing firmware-local-api verify
 
 test:
 	cd client && go test ./...
@@ -11,6 +11,17 @@ vet:
 
 gui:
 	cd client && LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 go run -tags migrated_fynedo ./cmd/mesh-gui
+
+android:
+	@command -v fyne >/dev/null 2>&1 || (echo "fyne CLI not found. Install with: go install fyne.io/tools/cmd/fyne@latest"; exit 1)
+	@test -n "$(ANDROID_NDK_HOME)" || (echo "ANDROID_NDK_HOME is required (install Android NDK via sdkmanager or Android Studio)"; exit 1)
+	cd client/cmd/mesh-gui && fyne package -os android/arm64
+
+ios:
+	@command -v fyne >/dev/null 2>&1 || (echo "fyne CLI not found. Install with: go install fyne.io/tools/cmd/fyne@latest"; exit 1)
+	@command -v xcodebuild >/dev/null 2>&1 || (echo "Xcode is required to build iOS packages on macOS"; exit 1)
+	cd client/cmd/mesh-gui && fyne package -os ios
+	./client/scripts/patch_ios_plist.sh "client/cmd/mesh-gui/Mesh Chat.app/Info.plist"
 
 firmware:
 	pio run --project-dir firmware

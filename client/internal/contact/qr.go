@@ -1,10 +1,12 @@
 package contact
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"os"
 
 	"github.com/makiuchi-d/gozxing"
@@ -36,9 +38,17 @@ func ReadQRImage(path string) (Card, error) {
 	}
 	defer file.Close()
 
-	decodedImage, _, err := image.Decode(file)
+	return ReadQRImageFromReader(file)
+}
+
+func ReadQRImageFromReader(reader io.Reader) (Card, error) {
+	if reader == nil {
+		return Card{}, errors.New("QR image reader is required")
+	}
+
+	decodedImage, _, err := image.Decode(reader)
 	if err != nil {
-		return Card{}, fmt.Errorf("decode QR image file: %w", err)
+		return Card{}, fmt.Errorf("decode QR image: %w", err)
 	}
 	source := gozxing.NewLuminanceSourceFromImage(decodedImage)
 	bitmap, err := gozxing.NewBinaryBitmap(gozxing.NewHybridBinarizer(source))

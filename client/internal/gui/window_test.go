@@ -672,6 +672,105 @@ func TestMessageBubbleShowsStateAndTime(t *testing.T) {
 	}
 }
 
+func TestWindowMobileNavigationSwitchesBetweenContactsAndChat(t *testing.T) {
+	directory := t.TempDir()
+	historyStore, err := history.Open(directory)
+	if err != nil {
+		t.Fatalf("history.Open() error = %v", err)
+	}
+	defer historyStore.Close()
+	contactStore := contact.NewStore(directory)
+	service := chat.NewService(contactStore, historyStore)
+	localIdentity, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity(local) error = %v", err)
+	}
+	peerIdentity, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity(peer) error = %v", err)
+	}
+	peerCard := contact.NewCard(peerIdentity)
+	if err := contactStore.Save(peerCard); err != nil {
+		t.Fatalf("Save(peer) error = %v", err)
+	}
+	if err := historyStore.SetContactName(peerCard.UserHash, "Phone Peer"); err != nil {
+		t.Fatalf("SetContactName(peer) error = %v", err)
+	}
+
+	application := test.NewApp()
+	defer application.Quit()
+	view, err := newWindowWithDeviceMode(
+		application.NewWindow("Mesh"),
+		localIdentity,
+		service,
+		directory,
+		nil,
+		"",
+		nil,
+		true,
+	)
+	if err != nil {
+		t.Fatalf("newWindowWithDeviceMode(mobile) error = %v", err)
+	}
+	if view.showingChat {
+		t.Fatal("mobile window started on chat screen instead of contacts screen")
+	}
+	if view.mobileRoot == nil || len(view.mobileRoot.Objects) != 1 || view.mobileRoot.Objects[0] != view.contactsPane {
+		t.Fatal("mobile root is not displaying contacts pane initially")
+	}
+
+	view.selectContact(0)
+	if !view.showingChat || view.mobileRoot.Objects[0] != view.chatPane {
+		t.Fatal("selecting a contact in mobile mode did not switch to chat pane")
+	}
+
+	view.showMobileContacts()
+	if view.showingChat || view.mobileRoot.Objects[0] != view.contactsPane {
+		t.Fatal("showMobileContacts() did not return to contacts pane")
+	}
+}
+
+func TestWindowApplyNodeSettingsPersistsPreferencesAndReconnects(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+
+	var appliedURL string
+	var appliedPeer uint16
+	newNode := &fakeNodeConnector{status: nodeapi.Status{
+		APIVersion: nodeapi.APIVersion,
+		NodeID:     1,
+		RadioReady: true,
+	}}
+	newDirect := &fakeDirectMessenger{}
+
+	view.ConfigureNodeSettings(DefaultNodeURL, 0, func(nodeURL string, peerNodeID uint16) (NodeConnector, DirectMessenger, error) {
+		appliedURL = nodeURL
+		appliedPeer = peerNodeID
+		return newNode, newDirect, nil
+	})
+
+	if err := view.applyNodeSettings("not-a-url", "4"); err == nil {
+		t.Fatal("applyNodeSettings() accepted an invalid URL")
+	}
+	if err := view.applyNodeSettings("http://192.168.4.1", "99999"); err == nil {
+		t.Fatal("applyNodeSettings() accepted an out-of-range peer node ID")
+	}
+
+	if err := view.applyNodeSettings("http://192.168.4.5/", "4"); err != nil {
+		t.Fatalf("applyNodeSettings() error = %v", err)
+	}
+	if appliedURL != "http://192.168.4.5" || appliedPeer != 4 {
+		t.Fatalf("applied settings = (%q, %d), want (http://192.168.4.5, 4)", appliedURL, appliedPeer)
+	}
+	if view.application.Preferences().String(NodeURLPreferenceKey) != "http://192.168.4.5" {
+		t.Fatalf("saved URL preference = %q", view.application.Preferences().String(NodeURLPreferenceKey))
+	}
+	if view.application.Preferences().Int(PeerNodeIDPreferenceKey) != 4 {
+		t.Fatalf("saved peer preference = %d", view.application.Preferences().Int(PeerNodeIDPreferenceKey))
+	}
+	waitForGUI(t, func() bool { return view.connectedNodeID == 1 && !view.syncInProgress })
+}
+
 func findRoundedRectangle(object fyne.CanvasObject) *canvas.Rectangle {
 	if rectangle, ok := object.(*canvas.Rectangle); ok && rectangle.CornerRadius > 0 {
 		return rectangle
