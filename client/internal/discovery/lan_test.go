@@ -211,3 +211,55 @@ func TestCandidateAddressesSkipsLinkLocalIPv6(t *testing.T) {
 		t.Fatalf("candidateAddresses() = %v, want private IPv4 then global IPv6 without link-local", got)
 	}
 }
+
+func TestParseLANBeaconFindsPeerAndHandlesBye(t *testing.T) {
+	foundPayload := []byte(`{"v":1,"instance":"Mesh-deadbeef-1111","id":"deadbeef","label":"hemanta","port":45123}`)
+	event, ok := parseLANBeacon(foundPayload, net.ParseIP("192.168.1.84"), "Mesh-self-0000")
+	if !ok || event.Kind != LANPeerFound || event.Peer.Port != 45123 ||
+		event.Peer.ShortID != "deadbeef" || event.Peer.address() != "192.168.1.84:45123" {
+		t.Fatalf("parseLANBeacon(found) = %+v, %v", event, ok)
+	}
+	if _, ok := parseLANBeacon(foundPayload, net.ParseIP("192.168.1.84"), "Mesh-deadbeef-1111"); ok {
+		t.Fatal("parseLANBeacon() accepted own instance")
+	}
+	byePayload := []byte(`{"v":1,"instance":"Mesh-deadbeef-1111","id":"deadbeef","bye":true}`)
+	byeEvent, ok := parseLANBeacon(byePayload, net.ParseIP("192.168.1.84"), "Mesh-self-0000")
+	if !ok || byeEvent.Kind != LANPeerLost || byeEvent.Peer.Instance != "Mesh-deadbeef-1111" {
+		t.Fatalf("parseLANBeacon(bye) = %+v, %v", byeEvent, ok)
+	}
+}
+
+func TestRequestAddressCompletesDirectHandshake(t *testing.T) {
+	identityA := testIdentity(t)
+	identityB := testIdentity(t)
+	sessionA, _, _ := loopbackLANSession(t, identityA, "alice-laptop")
+	sessionB, peerB, _ := loopbackLANSession(t, identityB, "bob-laptop")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := sessionA.RequestAddress(ctx, "not-an-address"); err == nil {
+		t.Fatal("RequestAddress() accepted malformed address")
+	}
+
+	type result struct {
+		exchange ExchangePeer
+		err      error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		exchange, err := sessionA.RequestAddress(ctx, peerB.address())
+		resultCh <- result{exchange, err}
+	}()
+	_ = respondToFirstRequest(t, sessionB, true)
+	select {
+	case got := <-resultCh:
+		if got.err != nil {
+			t.Fatalf("RequestAddress() error = %v", got.err)
+		}
+		if got.exchange.Card != contact.NewCard(identityB) {
+			t.Fatalf("RequestAddress() card = %#v, want Bob card", got.exchange.Card)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for direct address handshake")
+	}
+}

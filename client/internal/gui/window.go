@@ -78,6 +78,7 @@ type Window struct {
 	nearbyDialog             dialog.Dialog
 	nearbyPeerList           *fyne.Container
 	nearbyPeerStatus         *widget.Label
+	nearbyAddressLabel       *widget.Label
 	nearbyFeedback           *widget.Label
 	nearbyProgress           *widget.ProgressBarInfinite
 	nearbyRequestInProgress  bool

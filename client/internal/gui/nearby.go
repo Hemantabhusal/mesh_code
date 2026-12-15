@@ -68,6 +68,11 @@ func (w *Window) toggleNearby() {
 				return
 			}
 			w.nearbySession = session
+			if w.nearbyAddressLabel != nil {
+				if addr := session.ListenAddress(); addr != "" {
+					w.nearbyAddressLabel.SetText("Your LAN address: " + addr)
+				}
+			}
 			w.status.SetText("Nearby Wi-Fi on for 2 minutes. Both laptops must join the same Wi-Fi or hotspot.")
 			go w.runLANEvents(ctx, session)
 		})
@@ -130,20 +135,35 @@ func (w *Window) showNearbyDialog() {
 	// Keep this surface minimal: a status line, the peer list, and Stop.
 	// Users already understand Nearby; no instructions/manual text here.
 	w.nearbyPeerStatus = widget.NewLabelWithStyle("Searching…", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	w.nearbyAddressLabel = widget.NewLabel("Starting local listener…")
+	w.nearbyAddressLabel.Importance = widget.LowImportance
 	w.nearbyFeedback = widget.NewLabel("")
 	w.nearbyFeedback.Wrapping = fyne.TextWrapWord
 	w.nearbyProgress = widget.NewProgressBarInfinite()
 	w.nearbyPeerList = container.NewVBox()
 	listScroll := container.NewVScroll(w.nearbyPeerList)
-	listScroll.SetMinSize(fyne.NewSize(430, 240))
+	listScroll.SetMinSize(fyne.NewSize(430, 210))
+
+	manualEntry := widget.NewEntry()
+	manualEntry.SetPlaceHolder("Or enter peer IP:port (e.g. 192.168.1.84:55040)")
+	manualConnect := widget.NewButton("Connect", func() {
+		w.requestNearbyAddress(manualEntry.Text)
+	})
+	manualEntry.OnSubmitted = func(value string) {
+		w.requestNearbyAddress(value)
+	}
+	manualRow := container.NewBorder(nil, nil, nil, manualConnect, manualEntry)
+
 	stopButton := widget.NewButtonWithIcon("Stop Nearby", theme.CancelIcon(), func() {
 		w.stopNearbyFromUI("Nearby Wi-Fi pairing stopped.")
 	})
 	content := container.NewPadded(container.NewVBox(
 		w.nearbyPeerStatus,
+		w.nearbyAddressLabel,
 		w.nearbyFeedback,
 		w.nearbyProgress,
 		listScroll,
+		manualRow,
 		stopButton,
 	))
 	nearbyDialog := dialog.NewCustom("Nearby users", "Close", content, w.window)
@@ -153,7 +173,7 @@ func (w *Window) showNearbyDialog() {
 		}
 	})
 	w.nearbyDialog = nearbyDialog
-	nearbyDialog.Resize(fyne.NewSize(460, 420))
+	nearbyDialog.Resize(fyne.NewSize(480, 470))
 	nearbyDialog.Show()
 	w.nearbyProgress.Start()
 	w.refreshNearbyPeerList()
@@ -193,6 +213,10 @@ func (w *Window) handleLANEvent(session *discovery.LANSession, event discovery.L
 		if w.nearbyPeers == nil {
 			w.nearbyPeers = make(map[string]discovery.LANPeer)
 		}
+		// Avoid rebuilding UI buttons on identical periodic discovery packets.
+		if existing, ok := w.nearbyPeers[event.Peer.Instance]; ok && sameLANPeer(existing, event.Peer) {
+			return
+		}
 		// If a peer restarted Nearby with a new instance/port, drop their
 		// older stale entry so we only show and dial the latest port.
 		for existingInstance, existingPeer := range w.nearbyPeers {
@@ -205,6 +229,9 @@ func (w *Window) handleLANEvent(session *discovery.LANSession, event discovery.L
 		w.nearbyPeers[event.Peer.Instance] = event.Peer
 		w.refreshNearbyPeerList()
 	case discovery.LANPeerLost:
+		if _, ok := w.nearbyPeers[event.Peer.Instance]; !ok {
+			return
+		}
 		delete(w.nearbyPeers, event.Peer.Instance)
 		w.refreshNearbyPeerList()
 	case discovery.LANIncomingRequest:
@@ -291,6 +318,66 @@ func friendlyNearbyError(err error) string {
 	default:
 		return "Nearby request didn't go through. Stay on the same Wi-Fi and try again."
 	}
+}
+
+func sameLANPeer(left, right discovery.LANPeer) bool {
+	if left.Instance != right.Instance || left.ShortID != right.ShortID ||
+		left.Label != right.Label || left.Port != right.Port ||
+		len(left.Addresses) != len(right.Addresses) {
+		return false
+	}
+	for i := range left.Addresses {
+		if !left.Addresses[i].Equal(right.Addresses[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (w *Window) requestNearbyAddress(rawAddress string) {
+	session := w.nearbySession
+	if session == nil || !w.nearbyActive {
+		return
+	}
+	address := strings.TrimSpace(rawAddress)
+	if address == "" {
+		w.setNearbyFeedback("Enter the other laptop's LAN address (IP:port) first.")
+		return
+	}
+	if w.nearbyRequestInProgress {
+		w.setNearbyFeedback("A nearby request is already in progress.")
+		return
+	}
+	w.nearbyRequestInProgress = true
+	w.nearbyRequestInstance = ""
+	w.setNearbyFeedback(fmt.Sprintf("Connecting to %s… Waiting for them to accept.", address))
+	w.refreshNearbyPeerList()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), nearbyWindowDuration)
+		defer cancel()
+		peerExchange, err := session.RequestAddress(ctx, address)
+		fyne.Do(func() {
+			w.nearbyRequestInProgress = false
+			if !w.nearbyActive {
+				return
+			}
+			w.refreshNearbyPeerList()
+			if err != nil {
+				if errors.Is(err, discovery.ErrPairingRejected) {
+					w.setNearbyFeedback(fmt.Sprintf("%s rejected the nearby request.", address))
+				} else {
+					w.setNearbyFeedback(fmt.Sprintf("%s: %s", address, friendlyNearbyError(err)))
+				}
+				return
+			}
+			name := peerExchange.Label
+			if name == "" {
+				name = address
+			}
+			w.setNearbyFeedback(fmt.Sprintf("%s accepted. Compare the pairing code to save.", name))
+			w.showPairingCodeDialogExchange(peerExchange, name+" accepted your pairing request")
+		})
+	}()
 }
 
 func (w *Window) requestNearbyPeer(peer discovery.LANPeer) {

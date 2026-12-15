@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -30,11 +29,14 @@ import (
 const (
 	LANServiceType       = "_meshnearby._tcp"
 	LANDomain            = "local."
+	LANBroadcastPort     = 45891
 	lanHandshakeVersion  = 1
 	maxHandshakeBytes    = 16384
+	maxBeaconBytes       = 1024
 	lanDecisionTimeout   = 2 * time.Minute
 	lanBrowsePassTimeout = 2500 * time.Millisecond
 	lanBrowseInterval    = 3 * time.Second
+	lanBeaconInterval    = 1500 * time.Millisecond
 )
 
 var ErrPairingRejected = errors.New("pairing request rejected")
@@ -109,12 +111,20 @@ type LANSession struct {
 	pending      map[string]chan bool
 	server       *zeroconf.Server
 	resolver     *zeroconf.Resolver
+	broadcast    net.PacketConn
+	port         int
 	cancelBrowse context.CancelFunc
 }
 
 func newLANSession(identity *security.Identity, label string, nonce [16]byte, listener net.Listener, instance string) *LANSession {
 	ownHash := identity.UserHash()
 	shortHash := ownHash[:4]
+	port := 0
+	if listener != nil {
+		if tcpAddr, ok := listener.Addr().(*net.TCPAddr); ok {
+			port = tcpAddr.Port
+		}
+	}
 	return &LANSession{
 		identity: identity,
 		label:    SanitizeLabel(label),
@@ -122,6 +132,7 @@ func newLANSession(identity *security.Identity, label string, nonce [16]byte, li
 		listener: listener,
 		instance: instance,
 		shortID:  hex.EncodeToString(shortHash),
+		port:     port,
 		events:   make(chan LANEvent, 16),
 		done:     make(chan struct{}),
 		pending:  make(map[string]chan bool),
@@ -164,41 +175,225 @@ func StartLAN(ctx context.Context, identity *security.Identity, label string, no
 		"id=" + shortID,
 		"label=" + session.label,
 	}
-	server, err := registerLANService(instance, port, text)
-	if err != nil {
-		listener.Close()
-		return nil, fmt.Errorf("advertise Wi-Fi pairing: %w", err)
-	}
+	server, serverErr := registerLANService(instance, port, text)
 	session.server = server
+
+	broadcastConn, broadcastErr := listenLANBroadcast(ctx)
+	if broadcastErr == nil {
+		session.broadcast = broadcastConn
+	}
+	if serverErr != nil && broadcastErr != nil {
+		listener.Close()
+		return nil, fmt.Errorf("advertise Wi-Fi pairing: %w", serverErr)
+	}
 
 	browseCtx, cancel := context.WithCancel(ctx)
 	session.cancelBrowse = cancel
 	go session.browseLoop(browseCtx)
+	if broadcastConn != nil {
+		go session.listenBroadcastLoop(browseCtx, broadcastConn)
+		go session.sendBroadcastLoop(browseCtx, broadcastConn)
+	}
 	go session.serve()
 	return session, nil
 }
 
-// registerLANService strips any trailing ".local" from the OS hostname before
-// advertising so zeroconf on macOS does not emit invalid ".local.local." names,
-// and advertises only non-loopback, non-link-local LAN addresses when present.
+// registerLANService uses a unique per-session mDNS hostname so it never
+// collides with macOS mDNSResponder's own "<host>.local." registration or
+// produces invalid ".local.local." names, and advertises clean LAN IPs.
 func registerLANService(instance string, port int, text []string) (*zeroconf.Server, error) {
-	if host, ips := cleanMDNSHostname(), localLANIPs(); host != "" && len(ips) > 0 {
+	if ips := localLANIPs(); len(ips) > 0 {
+		host := strings.ToLower(instance)
 		return zeroconf.RegisterProxy(instance, LANServiceType, LANDomain, port, host, ips, text, nil)
 	}
 	return zeroconf.Register(instance, LANServiceType, LANDomain, port, text, nil)
 }
 
-func cleanMDNSHostname() string {
-	host, err := os.Hostname()
+type lanBeacon struct {
+	Version  int    `json:"v"`
+	Instance string `json:"instance"`
+	ShortID  string `json:"id"`
+	Label    string `json:"label"`
+	Port     int    `json:"port"`
+	Bye      bool   `json:"bye,omitempty"`
+}
+
+func listenLANBroadcast(ctx context.Context) (net.PacketConn, error) {
+	lc := lanBroadcastListenConfig()
+	return lc.ListenPacket(ctx, "udp4", fmt.Sprintf(":%d", LANBroadcastPort))
+}
+
+func lanBroadcastTargets() []*net.UDPAddr {
+	targets := []*net.UDPAddr{{IP: net.IPv4bcast, Port: LANBroadcastPort}}
+	seen := map[string]bool{net.IPv4bcast.String(): true}
+	interfaces, err := net.Interfaces()
 	if err != nil {
+		return targets
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagBroadcast == 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || len(ipNet.Mask) != net.IPv4len || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+				continue
+			}
+			bcast := make(net.IP, net.IPv4len)
+			for i := 0; i < net.IPv4len; i++ {
+				bcast[i] = ip4[i] | ^ipNet.Mask[i]
+			}
+			key := bcast.String()
+			if !seen[key] {
+				seen[key] = true
+				targets = append(targets, &net.UDPAddr{IP: bcast, Port: LANBroadcastPort})
+			}
+		}
+	}
+	return targets
+}
+
+func (s *LANSession) sendBroadcastBeacon(conn net.PacketConn, bye bool) {
+	payload, err := json.Marshal(lanBeacon{
+		Version:  lanHandshakeVersion,
+		Instance: s.instance,
+		ShortID:  s.shortID,
+		Label:    s.label,
+		Port:     s.port,
+		Bye:      bye,
+	})
+	if err != nil {
+		return
+	}
+	for _, target := range lanBroadcastTargets() {
+		_, _ = conn.WriteTo(payload, target)
+	}
+}
+
+func (s *LANSession) sendBroadcastLoop(ctx context.Context, conn net.PacketConn) {
+	s.sendBroadcastBeacon(conn, false)
+	ticker := time.NewTicker(lanBeaconInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.done:
+			return
+		case <-ticker.C:
+			s.sendBroadcastBeacon(conn, false)
+		}
+	}
+}
+
+func (s *LANSession) listenBroadcastLoop(ctx context.Context, conn net.PacketConn) {
+	buf := make([]byte, maxBeaconBytes)
+	for {
+		n, remoteAddr, err := conn.ReadFrom(buf)
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.done:
+				return
+			default:
+				return
+			}
+		}
+		udpAddr, ok := remoteAddr.(*net.UDPAddr)
+		if !ok || udpAddr.IP == nil {
+			continue
+		}
+		event, ok := parseLANBeacon(buf[:n], udpAddr.IP, s.instance)
+		if !ok {
+			continue
+		}
+		if !s.emit(event) {
+			return
+		}
+	}
+}
+
+func parseLANBeacon(data []byte, sourceIP net.IP, ownInstance string) (LANEvent, bool) {
+	var beacon lanBeacon
+	if err := json.Unmarshal(data, &beacon); err != nil {
+		return LANEvent{}, false
+	}
+	if beacon.Version != lanHandshakeVersion || beacon.Instance == "" || beacon.Instance == ownInstance {
+		return LANEvent{}, false
+	}
+	decoded, err := hex.DecodeString(beacon.ShortID)
+	if err != nil || len(decoded) != 4 {
+		return LANEvent{}, false
+	}
+	if beacon.Bye {
+		return LANEvent{
+			Kind: LANPeerLost,
+			Peer: LANPeer{Instance: beacon.Instance, ShortID: beacon.ShortID},
+		}, true
+	}
+	if beacon.Port <= 0 || beacon.Port > 65535 || sourceIP == nil {
+		return LANEvent{}, false
+	}
+	ipCopy := append(net.IP(nil), sourceIP...)
+	if ip4 := ipCopy.To4(); ip4 != nil {
+		ipCopy = ip4
+	}
+	return LANEvent{
+		Kind: LANPeerFound,
+		Peer: LANPeer{
+			Instance:  beacon.Instance,
+			ShortID:   beacon.ShortID,
+			Label:     SanitizeLabel(beacon.Label),
+			Addresses: []net.IP{ipCopy},
+			Port:      beacon.Port,
+		},
+	}, true
+}
+
+// ListenAddress returns this session's preferred LAN IPv4:port string for
+// display or manual pairing when a router blocks both multicast and broadcast.
+func (s *LANSession) ListenAddress() string {
+	if s == nil || s.port <= 0 {
 		return ""
 	}
-	host = strings.TrimSpace(host)
-	host = strings.TrimSuffix(host, ".")
-	if strings.HasSuffix(strings.ToLower(host), ".local") {
-		host = host[:len(host)-len(".local")]
+	for _, rawIP := range localLANIPs() {
+		if ip := net.ParseIP(rawIP); ip != nil {
+			if ip4 := ip.To4(); ip4 != nil {
+				return net.JoinHostPort(ip4.String(), fmt.Sprint(s.port))
+			}
+		}
 	}
-	return strings.TrimSuffix(host, ".")
+	return fmt.Sprintf(":%d", s.port)
+}
+
+// RequestAddress dials a peer directly by "host:port" (for example
+// "192.168.1.84:36615") without waiting for mDNS or UDP broadcast discovery.
+func (s *LANSession) RequestAddress(ctx context.Context, rawAddress string) (ExchangePeer, error) {
+	host, portText, err := net.SplitHostPort(strings.TrimSpace(rawAddress))
+	if err != nil {
+		return ExchangePeer{}, fmt.Errorf("enter peer address as IP:port (for example 192.168.1.84:55040)")
+	}
+	ip := net.ParseIP(strings.TrimSpace(host))
+	if ip == nil {
+		return ExchangePeer{}, fmt.Errorf("invalid peer IP address %q", host)
+	}
+	var port int
+	if _, err := fmt.Sscanf(portText, "%d", &port); err != nil || port <= 0 || port > 65535 {
+		return ExchangePeer{}, fmt.Errorf("invalid peer port %q", portText)
+	}
+	return s.RequestPeer(ctx, LANPeer{
+		Addresses: []net.IP{ip},
+		Port:      port,
+	})
 }
 
 func localLANIPs() []string {
@@ -288,9 +483,15 @@ func (s *LANSession) Events() <-chan LANEvent { return s.events }
 
 func (s *LANSession) Close() {
 	s.closeOnce.Do(func() {
+		if s.broadcast != nil {
+			s.sendBroadcastBeacon(s.broadcast, true)
+		}
 		close(s.done)
 		if s.cancelBrowse != nil {
 			s.cancelBrowse()
+		}
+		if s.broadcast != nil {
+			_ = s.broadcast.Close()
 		}
 		if s.server != nil {
 			s.server.Shutdown()
