@@ -161,7 +161,7 @@ func StartLAN(ctx context.Context, identity *security.Identity, label string, no
 		"id=" + shortID,
 		"label=" + session.label,
 	}
-	server, err := zeroconf.Register(instance, LANServiceType, LANDomain, port, text, nil)
+	server, err := registerLANService(instance, shortID, port, text)
 	if err != nil {
 		listener.Close()
 		return nil, fmt.Errorf("advertise Wi-Fi pairing: %w", err)
@@ -187,6 +187,62 @@ func StartLAN(ctx context.Context, identity *security.Identity, label string, no
 	go session.forwardEntries(entries)
 	go session.serve()
 	return session, nil
+}
+
+// registerLANService advertises via RegisterProxy with explicit local IPs.
+// Plain Register resolves os.Hostname() to IPs, which fails on Android
+// ("Could not determine host IP addresses") even with Wi-Fi connected.
+func registerLANService(instance, shortID string, port int, text []string) (*zeroconf.Server, error) {
+	ips := lanHostIPs()
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no usable local IP address (enable Wi-Fi and reconnect)")
+	}
+	return zeroconf.RegisterProxy(instance, LANServiceType, LANDomain, port, "mesh-"+shortID, ips, text, nil)
+}
+
+func lanHostIPs() []string {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var preferred, otherV4, v6 []string
+	seen := make(map[string]bool)
+	add := func(list *[]string, ip net.IP) {
+		value := ip.String()
+		if !seen[value] {
+			seen[value] = true
+			*list = append(*list, value)
+		}
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			ipNet, ok := address.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip := ipNet.IP
+			if ip.IsLoopback() {
+				continue
+			}
+			if ip4 := ip.To4(); ip4 != nil {
+				if ip4.IsPrivate() {
+					add(&preferred, ip4)
+				} else {
+					add(&otherV4, ip4)
+				}
+			} else {
+				add(&v6, ip)
+			}
+		}
+	}
+	return append(append(preferred, otherV4...), v6...)
 }
 
 func randomHex(byteCount int) (string, error) {
