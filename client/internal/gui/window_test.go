@@ -241,7 +241,7 @@ func TestWindowRequiresDirectConfigurationBeforeSending(t *testing.T) {
 	if len(messages) != 0 {
 		t.Fatalf("messages = %#v, want none without direct configuration", messages)
 	}
-	if view.status.Text != "Direct peer node is not configured." {
+	if view.status.Text != "No peer node set. Relaunch with MESH_DIRECT_PEER_NODE_ID set to the other node's ID (1 or 4)." {
 		t.Fatalf("status = %q", view.status.Text)
 	}
 	if view.composer.Text != "Meet at the main gate" {

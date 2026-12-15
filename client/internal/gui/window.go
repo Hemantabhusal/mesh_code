@@ -316,6 +316,12 @@ func (w *Window) focusComposer() {
 	w.window.Canvas().Focus(w.composer)
 }
 
+// directNotConfiguredText explains the missing peer-node launch setting in
+// user terms instead of the internal "direct messenger" wording.
+func directNotConfiguredText() string {
+	return "No peer node set. Relaunch with MESH_DIRECT_PEER_NODE_ID set to the other node's ID (1 or 4)."
+}
+
 func (w *Window) selectContact(index int) {
 	if index < 0 || index >= len(w.contacts) {
 		return
@@ -340,7 +346,7 @@ func (w *Window) sendCurrent() {
 		return
 	}
 	if w.direct == nil {
-		w.status.SetText("Direct peer node is not configured.")
+		w.status.SetText(directNotConfiguredText())
 		return
 	}
 	if w.connectedNodeID == 0 {
@@ -397,7 +403,7 @@ func (w *Window) startMessageSync(manual bool) {
 	}
 	if w.direct == nil {
 		if manual {
-			w.status.SetText("Direct peer node is not configured.")
+			w.status.SetText(directNotConfiguredText())
 		}
 		return
 	}
@@ -505,11 +511,6 @@ func (w *Window) refreshConversationMode(stickToBottom bool) {
 	if err != nil {
 		w.status.SetText(err.Error())
 		return
-	}
-	if len(messages) == 0 {
-		empty := widget.NewLabel("No messages yet. Say hello — delivery can take a few seconds over LoRa.")
-		empty.Wrapping = fyne.TextWrapWord
-		w.conversation.Add(empty)
 	}
 	currentDay := ""
 	for _, message := range messages {
