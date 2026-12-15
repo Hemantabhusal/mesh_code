@@ -78,8 +78,10 @@ type Window struct {
 	nearbyDialog             dialog.Dialog
 	nearbyPeerList           *fyne.Container
 	nearbyPeerStatus         *widget.Label
+	nearbyFeedback           *widget.Label
 	nearbyProgress           *widget.ProgressBarInfinite
 	nearbyRequestInProgress  bool
+	nearbyRequestInstance    string
 	nearbyGeneration         int
 	automaticSyncCancel      context.CancelFunc
 	automaticSyncRetryAfter  time.Time
@@ -216,7 +218,9 @@ func (w *Window) startNodeConnection(syncAfterConnect bool) {
 				w.connectionDot.FillColor = color.NRGBA{R: 170, G: 74, B: 74, A: 255}
 				w.connectionDot.Refresh()
 				w.connectionStatus.SetText("Node offline")
-				w.status.SetText(w.automaticSyncStatus)
+				if !w.nearbyActive {
+					w.status.SetText(w.automaticSyncStatus)
+				}
 				return
 			}
 			w.automaticSyncRetryAfter = time.Time{}
@@ -427,7 +431,9 @@ func (w *Window) startMessageSync(manual bool) {
 				}
 				w.automaticSyncRetryAfter = time.Now().Add(automaticSyncFailureBackoff)
 				w.automaticSyncStatus = "Automatic sync paused. " + friendlyNodeError(err)
-				w.status.SetText(w.automaticSyncStatus)
+				if !w.nearbyActive {
+					w.status.SetText(w.automaticSyncStatus)
+				}
 				return
 			}
 			w.automaticSyncRetryAfter = time.Time{}

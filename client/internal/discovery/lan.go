@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -27,11 +28,13 @@ import (
 // compare the verification code derived in packet.go.
 
 const (
-	LANServiceType      = "_meshnearby._tcp"
-	LANDomain           = "local."
-	lanHandshakeVersion = 1
-	maxHandshakeBytes   = 16384
-	lanDecisionTimeout  = 2 * time.Minute
+	LANServiceType       = "_meshnearby._tcp"
+	LANDomain            = "local."
+	lanHandshakeVersion  = 1
+	maxHandshakeBytes    = 16384
+	lanDecisionTimeout   = 2 * time.Minute
+	lanBrowsePassTimeout = 2500 * time.Millisecond
+	lanBrowseInterval    = 3 * time.Second
 )
 
 var ErrPairingRejected = errors.New("pairing request rejected")
@@ -161,32 +164,114 @@ func StartLAN(ctx context.Context, identity *security.Identity, label string, no
 		"id=" + shortID,
 		"label=" + session.label,
 	}
-	server, err := zeroconf.Register(instance, LANServiceType, LANDomain, port, text, nil)
+	server, err := registerLANService(instance, port, text)
 	if err != nil {
 		listener.Close()
 		return nil, fmt.Errorf("advertise Wi-Fi pairing: %w", err)
 	}
 	session.server = server
 
-	resolver, err := zeroconf.NewResolver()
-	if err != nil {
-		server.Shutdown()
-		listener.Close()
-		return nil, fmt.Errorf("browse Wi-Fi pairing: %w", err)
-	}
-	session.resolver = resolver
-	entries := make(chan *zeroconf.ServiceEntry, 16)
 	browseCtx, cancel := context.WithCancel(ctx)
 	session.cancelBrowse = cancel
-	if err := resolver.Browse(browseCtx, LANServiceType, LANDomain, entries); err != nil {
-		cancel()
-		server.Shutdown()
-		listener.Close()
-		return nil, fmt.Errorf("browse Wi-Fi pairing: %w", err)
-	}
-	go session.forwardEntries(entries)
+	go session.browseLoop(browseCtx)
 	go session.serve()
 	return session, nil
+}
+
+// registerLANService strips any trailing ".local" from the OS hostname before
+// advertising so zeroconf on macOS does not emit invalid ".local.local." names,
+// and advertises only non-loopback, non-link-local LAN addresses when present.
+func registerLANService(instance string, port int, text []string) (*zeroconf.Server, error) {
+	if host, ips := cleanMDNSHostname(), localLANIPs(); host != "" && len(ips) > 0 {
+		return zeroconf.RegisterProxy(instance, LANServiceType, LANDomain, port, host, ips, text, nil)
+	}
+	return zeroconf.Register(instance, LANServiceType, LANDomain, port, text, nil)
+}
+
+func cleanMDNSHostname() string {
+	host, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	host = strings.TrimSpace(host)
+	host = strings.TrimSuffix(host, ".")
+	if strings.HasSuffix(strings.ToLower(host), ".local") {
+		host = host[:len(host)-len(".local")]
+	}
+	return strings.TrimSuffix(host, ".")
+}
+
+func localLANIPs() []string {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var v4, v6 []string
+	seen := make(map[string]bool)
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagMulticast == 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok || ipNet.IP == nil || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() || ipNet.IP.IsLinkLocalMulticast() {
+				continue
+			}
+			if ip4 := ipNet.IP.To4(); ip4 != nil {
+				s := ip4.String()
+				if !seen[s] {
+					seen[s] = true
+					v4 = append(v4, s)
+				}
+			} else if ipNet.IP.To16() != nil {
+				s := ipNet.IP.String()
+				if !seen[s] {
+					seen[s] = true
+					v6 = append(v6, s)
+				}
+			}
+		}
+	}
+	return append(v4, v6...)
+}
+
+// browseLoop runs short periodic mDNS browse passes because grandcat/zeroconf
+// disables active probing as soon as the first response arrives (often our own
+// advertisement), which otherwise freezes discovery of peers that start or
+// restart Nearby later.
+func (s *LANSession) browseLoop(ctx context.Context) {
+	partials := make(map[string]*LANPeer)
+	s.browseOnce(ctx, partials)
+	ticker := time.NewTicker(lanBrowseInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.done:
+			return
+		case <-ticker.C:
+			s.browseOnce(ctx, partials)
+		}
+	}
+}
+
+func (s *LANSession) browseOnce(ctx context.Context, partials map[string]*LANPeer) {
+	resolver, err := zeroconf.NewResolver()
+	if err != nil {
+		return
+	}
+	passCtx, cancel := context.WithTimeout(ctx, lanBrowsePassTimeout)
+	defer cancel()
+	entries := make(chan *zeroconf.ServiceEntry, 16)
+	if err := resolver.Browse(passCtx, LANServiceType, LANDomain, entries); err != nil {
+		return
+	}
+	s.consumeEntries(entries, partials)
 }
 
 func randomHex(byteCount int) (string, error) {
@@ -226,11 +311,14 @@ func (s *LANSession) emit(event LANEvent) bool {
 }
 
 func (s *LANSession) forwardEntries(entries <-chan *zeroconf.ServiceEntry) {
+	s.consumeEntries(entries, make(map[string]*LANPeer))
+}
+
+func (s *LANSession) consumeEntries(entries <-chan *zeroconf.ServiceEntry, partials map[string]*LANPeer) {
 	// mDNS responders (especially macOS) may send SRV/TXT and address records
 	// in separate messages, and goodbye records may contain little more than
 	// the instance name. Merge partial records per instance and only emit a
 	// peer once it is complete; emit Lost for TTL 0 by instance regardless.
-	partials := make(map[string]*LANPeer)
 	for entry := range entries {
 		if entry == nil || entry.Instance == "" || entry.Instance == s.instance {
 			continue
@@ -328,7 +416,7 @@ func (p LANPeer) candidateAddresses() []string {
 			} else {
 				add(&otherV4, ip4)
 			}
-		} else {
+		} else if !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() {
 			add(&v6, ip)
 		}
 	}

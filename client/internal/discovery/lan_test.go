@@ -196,3 +196,18 @@ func TestRequestPeerFallsBackToReachableAddress(t *testing.T) {
 		t.Fatal("timed out waiting for fallback handshake")
 	}
 }
+
+func TestCandidateAddressesSkipsLinkLocalIPv6(t *testing.T) {
+	peer := LANPeer{
+		Port: 4567,
+		Addresses: []net.IP{
+			net.ParseIP("fe80::1"),
+			net.ParseIP("192.168.1.84"),
+			net.ParseIP("2001:db8::1"),
+		},
+	}
+	got := peer.candidateAddresses()
+	if len(got) != 2 || got[0] != "192.168.1.84:4567" || got[1] != "[2001:db8::1]:4567" {
+		t.Fatalf("candidateAddresses() = %v, want private IPv4 then global IPv6 without link-local", got)
+	}
+}
