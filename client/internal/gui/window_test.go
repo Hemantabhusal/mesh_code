@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/chat"
@@ -520,7 +521,7 @@ func TestWindowAutomaticSyncBacksOffAfterFailure(t *testing.T) {
 	}
 }
 
-func TestNearbyRequiresNodeConnection(t *testing.T) {
+func TestNearbyStartsWiFiSearchWithoutNodeConnection(t *testing.T) {
 	directory := t.TempDir()
 	historyStore, err := history.Open(directory)
 	if err != nil {
@@ -543,12 +544,38 @@ func TestNearbyRequiresNodeConnection(t *testing.T) {
 	if view.nearbyButton == nil || view.nearbyButton.Text != "Nearby" {
 		t.Fatalf("nearby button = %#v, want Nearby toggle", view.nearbyButton)
 	}
+	// Wi-Fi Nearby must not require a MeshNode connection: the laptops only
+	// need a shared Wi-Fi LAN. In environments without any multicast-capable
+	// interface the toggle reports a failure instead of activating.
 	view.toggleNearby()
 	if view.nearbyActive {
-		t.Fatal("nearby pairing activated without a node connection")
+		if view.nearbyButton.Text != "Stop Nearby" {
+			t.Fatalf("nearby button = %q, want Stop Nearby while active", view.nearbyButton.Text)
+		}
+		view.StopNearby()
+		if view.nearbyActive || view.nearbyButton.Text != "Nearby" {
+			t.Fatal("StopNearby did not reset nearby state")
+		}
+	} else if !strings.Contains(view.status.Text, "Nearby Wi-Fi failed") {
+		t.Fatalf("status = %q, want an active search or a Wi-Fi failure message", view.status.Text)
 	}
-	if view.status.Text != "Connect to a node before using Nearby pairing." {
-		t.Fatalf("status = %q", view.status.Text)
+}
+
+func TestContactHoldButtonReportsSecondaryTapPosition(t *testing.T) {
+	var tapped bool
+	var longPosition fyne.Position
+	button := newContactHoldButton("Sachin", theme.AccountIcon(), func() {
+		tapped = true
+	}, func(position fyne.Position) {
+		longPosition = position
+	})
+	var _ fyne.SecondaryTappable = button
+	button.TappedSecondary(&fyne.PointEvent{AbsolutePosition: fyne.NewPos(12, 34)})
+	if longPosition.X != 12 || longPosition.Y != 34 {
+		t.Fatalf("long-press position = %#v, want (12, 34)", longPosition)
+	}
+	if tapped {
+		t.Fatal("secondary tap also fired the normal tap action")
 	}
 }
 

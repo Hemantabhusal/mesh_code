@@ -69,9 +69,12 @@ outgoing history.
 
 ## Nearby Pairing Packets
 
-`CONTACT_ANNOUNCE` (`0x09`) and `CONTACT_ACCEPT` (`0x0a`) exchange the same
-public contact card that a QR code carries, over LoRa, while both users have
-explicitly enabled a short pairing window on their local nodes. They are
+These packets are implemented in firmware for an optional node-assisted
+pairing variant; the current GUI Nearby button instead uses Wi-Fi mDNS/TCP
+between the laptops and does not transmit them. When used, `CONTACT_ANNOUNCE`
+(`0x09`) and `CONTACT_ACCEPT` (`0x0a`) exchange the same public contact card
+that a QR code carries, over LoRa, while both users have explicitly enabled a
+short pairing window on their local nodes. They are
 ephemeral: nodes hold them only in RAM, never in the durable LittleFS queues,
 and they use TTL 1 with no relaying. Announce packets use the broadcast node
 ID `0xffff` for destination and next hop and a zero recipient hash; accept

@@ -19,6 +19,7 @@ import (
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/chat"
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
+	"github.com/Hemantabhusal/mesh_code/client/internal/discovery"
 	"github.com/Hemantabhusal/mesh_code/client/internal/history"
 	"github.com/Hemantabhusal/mesh_code/client/internal/nodeapi"
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
@@ -71,7 +72,13 @@ type Window struct {
 	nearbyActive             bool
 	nearbyCancel             context.CancelFunc
 	nearbyNonce              [16]byte
-	nearbyPrompted           map[string]bool
+	nearbySession            *discovery.LANSession
+	nearbyPeers              map[string]discovery.LANPeer
+	nearbyDialog             dialog.Dialog
+	nearbyPeerList           *fyne.Container
+	nearbyPeerStatus         *widget.Label
+	nearbyRequestInProgress  bool
+	nearbyGeneration         int
 	automaticSyncCancel      context.CancelFunc
 	automaticSyncRetryAfter  time.Time
 	automaticSyncStatus      string
@@ -130,7 +137,7 @@ func NewWindow(
 	view.sendButton.Disable()
 	view.checkButton = widget.NewButtonWithIcon("Sync now", theme.ViewRefreshIcon(), view.checkMessages)
 	view.checkButton.Disable()
-	view.nearbyPrompted = make(map[string]bool)
+	view.nearbyPeers = make(map[string]discovery.LANPeer)
 	view.nearbyButton = widget.NewButtonWithIcon("Nearby", theme.SearchIcon(), view.toggleNearby)
 	view.appearanceButton = widget.NewButtonWithIcon("", theme.ColorPaletteIcon(), view.toggleAppearance)
 
@@ -145,14 +152,15 @@ func NewWindow(
 }
 
 func (w *Window) content() fyne.CanvasObject {
-	addContact := widget.NewButtonWithIcon("Add Contact", theme.ContentAddIcon(), w.openContactImage)
 	showQR := widget.NewButtonWithIcon("My QR", theme.AccountIcon(), w.showOwnQR)
-	tools := container.NewGridWithColumns(3, addContact, showQR, w.nearbyButton)
+	tools := container.NewGridWithColumns(2, showQR, w.nearbyButton)
 
 	brand := widget.NewLabelWithStyle("Mesh", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	tagline := widget.NewLabel("Offline LoRa messenger")
 	tagline.Importance = widget.LowImportance
 	contactsTitle := widget.NewLabelWithStyle("Conversations", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	holdHint := widget.NewLabel("Hold a name for more options")
+	holdHint.Importance = widget.LowImportance
 	identityRow := container.NewBorder(nil, nil, nil, w.appearanceButton, w.identityStatus)
 	leftHeader := container.NewVBox(
 		brand,
@@ -161,6 +169,7 @@ func (w *Window) content() fyne.CanvasObject {
 		tools,
 		widget.NewSeparator(),
 		contactsTitle,
+		holdHint,
 	)
 	leftScroll := container.NewVScroll(w.contactList)
 	leftPanel := container.NewBorder(leftHeader, nil, nil, nil, leftScroll)
@@ -257,10 +266,12 @@ func (w *Window) refreshContactList() {
 	}
 	for contactIndex, savedContact := range w.contacts {
 		index := contactIndex
-		button := widget.NewButtonWithIcon(savedContact.Name, theme.AccountIcon(), func() {
+		contact := savedContact
+		button := newContactHoldButton(savedContact.Name, theme.AccountIcon(), func() {
 			w.selectContact(index)
+		}, func(position fyne.Position) {
+			w.showContactActions(contact, position)
 		})
-		button.Alignment = widget.ButtonAlignLeading
 		w.contactList.Add(button)
 	}
 	w.contactList.Refresh()
@@ -475,55 +486,6 @@ func formatState(state history.State) string {
 	default:
 		return string(state)
 	}
-}
-
-func (w *Window) openContactImage() {
-	picker := dialog.NewFileOpen(func(reader fyne.URIReadCloser, err error) {
-		if err != nil {
-			w.showError(err)
-			return
-		}
-		if reader == nil {
-			return
-		}
-		path := reader.URI().Path()
-		if err := reader.Close(); err != nil {
-			w.showError(err)
-			return
-		}
-		w.requestContactName(path)
-	}, w.window)
-	picker.SetFilter(storage.NewExtensionFileFilter([]string{".png", ".jpg", ".jpeg"}))
-	picker.Show()
-}
-
-func (w *Window) requestContactName(imagePath string) {
-	name := widget.NewEntry()
-	name.SetPlaceHolder("Contact name")
-	form := dialog.NewForm(
-		"Add Contact",
-		"Import",
-		"Cancel",
-		[]*widget.FormItem{widget.NewFormItem("Name", name)},
-		func(confirmed bool) {
-			if !confirmed {
-				return
-			}
-			imported, err := w.service.ImportContact(imagePath, name.Text)
-			if err != nil {
-				w.showError(err)
-				return
-			}
-			if err := w.reloadContacts(imported.Card.UserHash); err != nil {
-				w.showError(err)
-				return
-			}
-			w.status.SetText(fmt.Sprintf("%s was added.", imported.Name))
-		},
-		w.window,
-	)
-	form.Resize(fyne.NewSize(420, 180))
-	form.Show()
 }
 
 func (w *Window) reloadContacts(selectedHash string) error {

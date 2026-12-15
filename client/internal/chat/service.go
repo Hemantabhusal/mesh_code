@@ -81,6 +81,23 @@ func (s *Service) Contacts() ([]Contact, error) {
 	return contacts, nil
 }
 
+// DeleteMessages removes the local conversation with one peer (both
+// directions) while keeping the contact itself.
+func (s *Service) DeleteMessages(peerHash string) (int64, error) {
+	return s.history.DeleteMessages(peerHash)
+}
+
+// DeleteContact removes a peer entirely from this device: the stored public
+// card, the local alias, and every local message with them. The peer's own
+// profile and device are unaffected.
+func (s *Service) DeleteContact(peerHash string) error {
+	if _, err := s.history.DeleteContact(peerHash); err != nil {
+		return err
+	}
+	_, err := s.contacts.Delete(peerHash)
+	return err
+}
+
 func (s *Service) Messages(peerHash string) ([]history.Message, error) {
 	return s.history.Messages(peerHash)
 }

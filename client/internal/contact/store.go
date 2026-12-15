@@ -72,6 +72,31 @@ func (s Store) Save(card Card) error {
 	return s.write(contactFile{Version: Version, Contacts: contacts})
 }
 
+// Delete removes the card with the given user hash, if present. It is
+// idempotent so callers can retry after a partial multi-store deletion.
+func (s Store) Delete(userHash string) (bool, error) {
+	contacts, err := s.List()
+	if err != nil {
+		return false, err
+	}
+	kept := contacts[:0]
+	found := false
+	for _, existing := range contacts {
+		if existing.UserHash == userHash {
+			found = true
+			continue
+		}
+		kept = append(kept, existing)
+	}
+	if !found {
+		return false, nil
+	}
+	if err := s.write(contactFile{Version: Version, Contacts: kept}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (s Store) write(stored contactFile) error {
 	encoded, err := json.MarshalIndent(stored, "", "  ")
 	if err != nil {
