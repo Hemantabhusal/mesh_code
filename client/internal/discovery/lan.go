@@ -237,7 +237,12 @@ func lanMulticastInterfaces() []net.Interface {
 		}
 	}
 	if len(result) == 0 {
-		log.Printf("lanMulticastInterfaces: none found among %d interfaces", len(interfaces))
+		// Android enumeration inside a gomobile app can yield no usable
+		// interfaces even though the UDP probe found the Wi-Fi IP. A zero
+		// Interface (index 0) makes JoinGroup use the kernel's default
+		// multicast interface.
+		log.Printf("lanMulticastInterfaces: none found among %d interfaces, using default interface", len(interfaces))
+		return []net.Interface{{Name: "", Flags: net.FlagUp}}
 	}
 	return result
 }
