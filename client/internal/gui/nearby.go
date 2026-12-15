@@ -115,6 +115,9 @@ func (w *Window) stopNearbyFromUI(message string) {
 	if w.nearbyButton != nil {
 		w.nearbyButton.SetText("Nearby")
 	}
+	if w.nearbyProgress != nil {
+		w.nearbyProgress.Stop()
+	}
 	if w.nearbyDialog != nil {
 		w.nearbyDialog.Hide()
 	}
@@ -122,19 +125,36 @@ func (w *Window) stopNearbyFromUI(message string) {
 }
 
 func (w *Window) showNearbyDialog() {
-	w.nearbyPeerStatus = widget.NewLabel("Searching for nearby Mesh users… Join the same Wi-Fi or hotspot as the other person.")
-	w.nearbyPeerStatus.Wrapping = fyne.TextWrapWord
+	ownHash := w.identity.UserHash()
+	ownShortID := ownHash[:4]
+	heading := widget.NewLabelWithStyle("Nearby Mesh users", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	ownLabel := widget.NewLabel(fmt.Sprintf("You are visible as “%s” · ID %s…", w.nearbyLabel(), w.shortIDHex(ownShortID)))
+	ownLabel.Importance = widget.LowImportance
+	instructions := widget.NewLabel(
+		"1. Both laptops join the same Wi-Fi or hotspot.\n" +
+			"2. Tap Send request next to their name.\n" +
+			"3. They tap Accept.\n" +
+			"4. Compare the 6-digit code together, then Confirm & Save.")
+	instructions.Wrapping = fyne.TextWrapWord
+
+	w.nearbyPeerStatus = widget.NewLabelWithStyle("Searching for nearby users…", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	w.nearbyProgress = widget.NewProgressBarInfinite()
 	w.nearbyPeerList = container.NewVBox()
 	listScroll := container.NewVScroll(w.nearbyPeerList)
-	listScroll.SetMinSize(fyne.NewSize(420, 220))
+	listScroll.SetMinSize(fyne.NewSize(430, 240))
 	stopButton := widget.NewButtonWithIcon("Stop Nearby", theme.CancelIcon(), func() {
 		w.stopNearbyFromUI("Nearby Wi-Fi pairing stopped.")
 	})
-	content := container.NewVBox(
+	content := container.NewPadded(container.NewVBox(
+		heading,
+		ownLabel,
+		widget.NewSeparator(),
+		instructions,
 		w.nearbyPeerStatus,
+		w.nearbyProgress,
 		listScroll,
 		stopButton,
-	)
+	))
 	nearbyDialog := dialog.NewCustom("Nearby users", "Close", content, w.window)
 	nearbyDialog.SetOnClosed(func() {
 		if w.nearbyActive {
@@ -142,9 +162,20 @@ func (w *Window) showNearbyDialog() {
 		}
 	})
 	w.nearbyDialog = nearbyDialog
-	nearbyDialog.Resize(fyne.NewSize(480, 360))
+	nearbyDialog.Resize(fyne.NewSize(500, 440))
 	nearbyDialog.Show()
+	w.nearbyProgress.Start()
 	w.refreshNearbyPeerList()
+}
+
+func (w *Window) shortIDHex(shortID []byte) string {
+	const digits = "0123456789abcdef"
+	out := make([]byte, 8)
+	for i, b := range shortID {
+		out[i*2] = digits[b>>4]
+		out[i*2+1] = digits[b&0x0f]
+	}
+	return string(out)
 }
 
 func (w *Window) runLANEvents(ctx context.Context, session *discovery.LANSession) {
@@ -188,10 +219,20 @@ func (w *Window) refreshNearbyPeerList() {
 	}
 	w.nearbyPeerList.RemoveAll()
 	if len(w.nearbyPeers) == 0 {
-		label := widget.NewLabel("Searching… Make sure both laptops use the same Wi-Fi or hotspot, then wait a few seconds.")
+		heading := widget.NewLabelWithStyle("No nearby users yet", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+		label := widget.NewLabel("Searching… Make sure both laptops are on the same Wi-Fi or hotspot, Nearby is open on both, and wait a few seconds.")
 		label.Wrapping = fyne.TextWrapWord
-		w.nearbyPeerList.Add(label)
+		w.nearbyPeerList.Add(container.NewVBox(heading, label))
+		if w.nearbyProgress != nil {
+			w.nearbyProgress.Start()
+		}
+		if w.nearbyPeerStatus != nil {
+			w.nearbyPeerStatus.SetText("Searching for nearby users…")
+		}
 	} else {
+		if w.nearbyProgress != nil {
+			w.nearbyProgress.Stop()
+		}
 		instances := make([]string, 0, len(w.nearbyPeers))
 		for instance := range w.nearbyPeers {
 			instances = append(instances, instance)
@@ -203,7 +244,10 @@ func (w *Window) refreshNearbyPeerList() {
 			if name == "" {
 				name = "Nearby user"
 			}
-			rowLabel := widget.NewLabel(fmt.Sprintf("%s · ID %s…", name, peer.ShortID))
+			nameLabel := widget.NewLabelWithStyle(name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+			idLabel := widget.NewLabel(fmt.Sprintf("ID %s…", peer.ShortID))
+			idLabel.Importance = widget.LowImportance
+			rowLabel := container.NewVBox(nameLabel, idLabel)
 			sendButton := widget.NewButton("Send request", func() {
 				w.requestNearbyPeer(peer)
 			})
@@ -216,12 +260,12 @@ func (w *Window) refreshNearbyPeerList() {
 				}
 			}
 			row := container.NewBorder(nil, nil, nil, sendButton, rowLabel)
-			w.nearbyPeerList.Add(row)
+			w.nearbyPeerList.Add(container.NewVBox(row, widget.NewSeparator()))
 		}
 	}
 	w.nearbyPeerList.Refresh()
 	if w.nearbyPeerStatus != nil && len(w.nearbyPeers) > 0 {
-		w.nearbyPeerStatus.SetText("Nearby Mesh users found. Send a request, then compare the 6-digit code with them.")
+		w.nearbyPeerStatus.SetText(fmt.Sprintf("Found %d nearby user(s) — tap Send request.", len(w.nearbyPeers)))
 	}
 }
 

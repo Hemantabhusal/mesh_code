@@ -78,6 +78,7 @@ type Window struct {
 	nearbyDialog             dialog.Dialog
 	nearbyPeerList           *fyne.Container
 	nearbyPeerStatus         *widget.Label
+	nearbyProgress           *widget.ProgressBarInfinite
 	nearbyRequestInProgress  bool
 	nearbyGeneration         int
 	automaticSyncCancel      context.CancelFunc
@@ -608,19 +609,24 @@ func (w *Window) showOwnQR() {
 	}
 	qrImage := canvas.NewImageFromFile(path)
 	qrImage.FillMode = canvas.ImageFillContain
-	qrImage.SetMinSize(fyne.NewSize(340, 340))
-	dialog.NewCustomConfirm(
+	qrImage.SetMinSize(fyne.NewSize(250, 250))
+	caption := widget.NewLabel(fmt.Sprintf("Scan to add me · ID %x", userHash[:4]))
+	caption.Importance = widget.LowImportance
+	content := container.NewVBox(qrImage, caption)
+	qrDialog := dialog.NewCustomConfirm(
 		"My Contact QR",
 		"Save PNG",
 		"Close",
-		qrImage,
+		content,
 		func(save bool) {
 			if save {
 				w.saveQR(path, fileName)
 			}
 		},
 		w.window,
-	).Show()
+	)
+	qrDialog.Resize(fyne.NewSize(320, 350))
+	qrDialog.Show()
 }
 
 func (w *Window) saveQR(sourcePath, fileName string) {
