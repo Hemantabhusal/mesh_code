@@ -222,7 +222,13 @@ func (w *Window) content() fyne.CanvasObject {
 	tagline.Importance = widget.LowImportance
 	contactsTitle := widget.NewLabelWithStyle("CONVERSATIONS", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	contactsTitle.Importance = widget.LowImportance
-	topControls := container.NewHBox(w.settingsButton, w.appearanceButton)
+	// Mobile no longer needs the settings gear: node URL defaults to the
+	// Heltec AP address and peer locators are learned automatically.
+	// Desktop keeps it as an advanced override (env vars remain primary).
+	var topControls fyne.CanvasObject = w.appearanceButton
+	if !w.isMobile {
+		topControls = container.NewHBox(w.settingsButton, w.appearanceButton)
+	}
 	holdHint := widget.NewLabel("Hold a name for more options")
 	holdHint.Importance = widget.LowImportance
 	identityRow := container.NewBorder(nil, nil, nil, topControls, w.identityStatus)
