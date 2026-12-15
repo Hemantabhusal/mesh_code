@@ -218,7 +218,10 @@ func ifaceNames(interfaces []net.Interface) []string {
 func lanMulticastInterfaces() []net.Interface {
 	interfaces, err := net.Interfaces()
 	if err != nil {
-		return nil
+		// Android enumeration can error inside gomobile apps; fall through
+		// to the default-interface fallback below via the empty result.
+		log.Printf("lanMulticastInterfaces: %v, using default interface", err)
+		return []net.Interface{{Name: "", Flags: net.FlagUp}}
 	}
 	var result []net.Interface
 	for _, iface := range interfaces {
