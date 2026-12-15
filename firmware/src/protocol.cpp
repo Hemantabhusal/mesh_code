@@ -8,7 +8,7 @@ namespace {
 bool valid_type(PacketType type) {
     const auto value = static_cast<std::uint8_t>(type);
     return value >= static_cast<std::uint8_t>(PacketType::Data) &&
-           value <= static_cast<std::uint8_t>(PacketType::CustodyAcknowledgement);
+           value <= static_cast<std::uint8_t>(PacketType::ContactAccept);
 }
 
 void put_u16(std::uint8_t* output, std::uint16_t value) {

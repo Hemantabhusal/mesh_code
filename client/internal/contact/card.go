@@ -26,11 +26,20 @@ type Card struct {
 }
 
 func NewCard(identity *security.Identity) Card {
-	userHash := identity.UserHash()
+	return CardFromPublicKey(identity.PublicKeyBytes())
+}
+
+// CardFromPublicKey builds a validated-shape card from raw X25519 public-key
+// bytes. It derives the user hash the same way identity creation does, so a
+// card built from a received announcement matches the sender's own card.
+func CardFromPublicKey(publicKey []byte) Card {
+	digest := sha256.Sum256(publicKey)
+	var userHash security.UserHash
+	copy(userHash[:], digest[:security.UserHashSize])
 	return Card{
 		Scheme:    contactScheme,
 		Version:   Version,
-		PublicKey: base64.RawURLEncoding.EncodeToString(identity.PublicKeyBytes()),
+		PublicKey: base64.RawURLEncoding.EncodeToString(publicKey),
 		UserHash:  hex.EncodeToString(userHash[:]),
 	}
 }

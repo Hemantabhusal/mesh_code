@@ -321,3 +321,89 @@ func TestClientRejectsInvalidLocalInput(t *testing.T) {
 		t.Fatalf("Status() error = %v, want context.Canceled", err)
 	}
 }
+
+func TestClientDiscoveryEndpoints(t *testing.T) {
+	const token = "000102030405060708090a0b0c0d0e0f"
+	packet := make([]byte, protocol.HeaderSize)
+	packet[0] = 0x02
+	packet[1] = 0x09
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		seen = append(seen, request.Method+" "+request.URL.Path)
+		if request.URL.Path != "/v1/register" &&
+			request.Header.Get("Authorization") != "Bearer "+token {
+			t.Fatalf("%s Authorization = %q", request.URL.Path, request.Header.Get("Authorization"))
+		}
+		switch request.URL.Path {
+		case "/v1/register":
+			writer.WriteHeader(http.StatusCreated)
+			_, _ = writer.Write([]byte(`{"session_token":"` + token + `"}`))
+		case "/v1/discovery/enable", "/v1/discovery/disable":
+			writer.WriteHeader(http.StatusNoContent)
+		case "/v1/discovery/announce", "/v1/discovery/respond":
+			if err := request.ParseForm(); err != nil {
+				t.Fatalf("ParseForm() error = %v", err)
+			}
+			if request.Form.Get("packet") != hex.EncodeToString(packet) {
+				t.Fatalf("%s packet form differs", request.URL.Path)
+			}
+			writer.WriteHeader(http.StatusAccepted)
+			_, _ = writer.Write([]byte(`{"status":"discovery_queued"}`))
+		case "/v1/discovery":
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = writer.Write([]byte(`{"pairing_active":true,"peers":[{"kind":"announce","source_node":1,"user_hash":"` +
+				hex.EncodeToString(make([]byte, 8)) + `","public_key":"` +
+				hex.EncodeToString(make([]byte, 32)) + `","nonce":"` +
+				hex.EncodeToString(make([]byte, 16)) + `","label":"peer-a","rssi_dbm_x10":-150}]}`))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL, server.Client())
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	ctx := context.Background()
+	if err := client.Register(ctx, [8]byte{1}, "discovery-test"); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	if err := client.EnableDiscovery(ctx); err != nil {
+		t.Fatalf("EnableDiscovery() error = %v", err)
+	}
+	if err := client.SubmitDiscoveryAnnounce(ctx, packet); err != nil {
+		t.Fatalf("SubmitDiscoveryAnnounce() error = %v", err)
+	}
+	if err := client.SubmitDiscoveryAccept(ctx, packet); err != nil {
+		t.Fatalf("SubmitDiscoveryAccept() error = %v", err)
+	}
+	snapshot, err := client.DiscoveryPeers(ctx)
+	if err != nil {
+		t.Fatalf("DiscoveryPeers() error = %v", err)
+	}
+	if !snapshot.PairingActive || len(snapshot.Peers) != 1 ||
+		snapshot.Peers[0].Kind != "announce" || snapshot.Peers[0].SourceNode != 1 ||
+		snapshot.Peers[0].Label != "peer-a" || snapshot.Peers[0].RSSIDbmX10 != -150 {
+		t.Fatalf("snapshot = %#v", snapshot)
+	}
+	if err := client.DisableDiscovery(ctx); err != nil {
+		t.Fatalf("DisableDiscovery() error = %v", err)
+	}
+	wantSeen := []string{
+		"POST /v1/register",
+		"POST /v1/discovery/enable",
+		"POST /v1/discovery/announce",
+		"POST /v1/discovery/respond",
+		"GET /v1/discovery",
+		"POST /v1/discovery/disable",
+	}
+	if len(seen) != len(wantSeen) {
+		t.Fatalf("requests = %v, want %v", seen, wantSeen)
+	}
+	for index := range wantSeen {
+		if seen[index] != wantSeen[index] {
+			t.Fatalf("requests = %v, want %v", seen, wantSeen)
+		}
+	}
+}

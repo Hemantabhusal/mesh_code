@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "mesh/sha256.hpp"
+
 namespace mesh::local_api {
 namespace {
 
@@ -45,6 +47,91 @@ bool valid_direct_payload(const protocol::Header& header) {
            header.flags == 0 && header.ttl == 1 && header.source_node != 0 &&
            header.destination_node != 0 &&
            header.next_hop_node == header.destination_node;
+}
+
+// Discovery payload layout (all multi-byte integers are implicit byte arrays):
+//   version(1) | label_length(1) | label | public_key(32) | user_hash(8) | nonce(16)
+constexpr std::uint8_t kDiscoveryPayloadVersion = 1;
+constexpr std::size_t kDiscoveryPayloadFixedSize = 2 + 32 + 8 + 16;
+
+struct ParsedDiscovery {
+    protocol::Header header{};
+    UserHash user_hash{};
+    std::array<std::uint8_t, 32> public_key{};
+    std::array<std::uint8_t, 16> nonce{};
+    std::array<char, kDiscoveryMaxLabelBytes + 1> label{};
+};
+
+bool all_zero(const std::uint8_t* data, std::size_t length) {
+    std::uint8_t combined = 0;
+    for (std::size_t index = 0; index < length; ++index) {
+        combined |= data[index];
+    }
+    return combined == 0;
+}
+
+bool parse_discovery_packet(
+    const std::uint8_t* packet,
+    std::size_t length,
+    ParsedDiscovery& parsed) {
+    protocol::Header header{};
+    if (!decode_complete_packet(packet, length, header) ||
+        (header.type != protocol::PacketType::ContactAnnounce &&
+         header.type != protocol::PacketType::ContactAccept) ||
+        header.flags != 0 || header.ttl != 1 || header.source_node == 0 ||
+        header.source_node == protocol::kBroadcastNodeId ||
+        all_zero(header.message_id.data(), header.message_id.size())) {
+        return false;
+    }
+    const std::size_t payload_length = length - protocol::kHeaderSize;
+    if (payload_length < kDiscoveryPayloadFixedSize) {
+        return false;
+    }
+    const std::uint8_t* payload = packet + protocol::kHeaderSize;
+    if (payload[0] != kDiscoveryPayloadVersion) {
+        return false;
+    }
+    const std::size_t label_length = payload[1];
+    if (label_length > kDiscoveryMaxLabelBytes ||
+        payload_length != kDiscoveryPayloadFixedSize + label_length) {
+        return false;
+    }
+    for (std::size_t index = 0; index < label_length; ++index) {
+        const std::uint8_t byte = payload[2 + index];
+        // Printable ASCII without JSON-significant characters; the label is a
+        // display hint only and is emitted verbatim into JSON responses.
+        if (byte < 0x20U || byte > 0x7eU || byte == '"' || byte == '\\') {
+            return false;
+        }
+        parsed.label[index] = static_cast<char>(byte);
+    }
+    const std::uint8_t* public_key = payload + 2 + label_length;
+    const std::uint8_t* user_hash = public_key + 32;
+    const std::uint8_t* nonce = user_hash + 8;
+    std::array<std::uint8_t, 32> digest{};
+    crypto::sha256(public_key, 32, digest);
+    if (!std::equal(digest.begin(), digest.begin() + 8, user_hash) ||
+        !std::equal(digest.begin(), digest.begin() + 8, header.sender_hash.begin()) ||
+        all_zero(nonce, 16)) {
+        return false;
+    }
+    if (header.type == protocol::PacketType::ContactAnnounce) {
+        if (header.destination_node != protocol::kBroadcastNodeId ||
+            header.next_hop_node != protocol::kBroadcastNodeId ||
+            !all_zero(header.recipient_hash.data(), header.recipient_hash.size())) {
+            return false;
+        }
+    } else if (header.destination_node == 0 ||
+               header.destination_node == protocol::kBroadcastNodeId ||
+               header.next_hop_node != header.destination_node ||
+               all_zero(header.recipient_hash.data(), header.recipient_hash.size())) {
+        return false;
+    }
+    parsed.header = header;
+    std::copy(user_hash, user_hash + 8, parsed.user_hash.begin());
+    std::copy(public_key, public_key + 32, parsed.public_key.begin());
+    std::copy(nonce, nonce + 16, parsed.nonce.begin());
+    return true;
 }
 
 void put_u16(std::uint8_t* output, std::uint16_t value) {
@@ -354,6 +441,274 @@ bool LocalApiState::record_outbound_attempt(
         return true;
     }
     return false;
+}
+
+void LocalApiState::expire_discovery(std::uint32_t now_ms) {
+    if (discovery_enabled_ && time_reached(now_ms, discovery_until_ms_)) {
+        discovery_enabled_ = false;
+        for (auto& entry : discovery_) {
+            entry = {};
+        }
+        discovery_outbound_count_ = 0;
+        for (auto& outbound : discovery_outbound_) {
+            outbound = {};
+        }
+        return;
+    }
+    for (auto& entry : discovery_) {
+        if (entry.active && now_ms - entry.received_ms >= kDiscoveryWindowMs) {
+            entry = {};
+        }
+    }
+}
+
+void LocalApiState::enable_discovery(std::uint32_t now_ms) {
+    discovery_enabled_ = true;
+    discovery_until_ms_ = now_ms + kDiscoveryWindowMs;
+    for (auto& entry : discovery_) {
+        entry = {};
+    }
+    discovery_outbound_count_ = 0;
+    for (auto& outbound : discovery_outbound_) {
+        outbound = {};
+    }
+}
+
+void LocalApiState::disable_discovery() {
+    discovery_enabled_ = false;
+    discovery_until_ms_ = 0;
+    for (auto& entry : discovery_) {
+        entry = {};
+    }
+    discovery_outbound_count_ = 0;
+    for (auto& outbound : discovery_outbound_) {
+        outbound = {};
+    }
+}
+
+bool LocalApiState::discovery_active(std::uint32_t now_ms) {
+    expire_discovery(now_ms);
+    return discovery_enabled_;
+}
+
+bool LocalApiState::queue_discovery_outbound(
+    const std::uint8_t* packet,
+    std::size_t length,
+    protocol::PacketType type,
+    const MessageId& message_id,
+    std::uint8_t repeats,
+    std::uint32_t now_ms) {
+    for (std::size_t index = 0; index < discovery_outbound_count_; ++index) {
+        if (discovery_outbound_[index].type == type &&
+            discovery_outbound_[index].message_id == message_id) {
+            return true;
+        }
+    }
+    if (discovery_outbound_count_ == discovery_outbound_.size()) {
+        return false;
+    }
+    auto& queued = discovery_outbound_[discovery_outbound_count_++];
+    std::copy(packet, packet + length, queued.bytes.begin());
+    queued.length = length;
+    queued.type = type;
+    queued.message_id = message_id;
+    queued.remaining = repeats;
+    queued.next_attempt_ms = now_ms;
+    return true;
+}
+
+bool LocalApiState::remove_discovery_outbound(std::size_t index) {
+    std::move(
+        discovery_outbound_.begin() + static_cast<std::ptrdiff_t>(index) + 1,
+        discovery_outbound_.begin() +
+            static_cast<std::ptrdiff_t>(discovery_outbound_count_),
+        discovery_outbound_.begin() + static_cast<std::ptrdiff_t>(index));
+    --discovery_outbound_count_;
+    discovery_outbound_[discovery_outbound_count_] = {};
+    return true;
+}
+
+DiscoverySubmitResult LocalApiState::submit_discovery_announce(
+    const SessionToken& token,
+    const std::uint8_t* packet,
+    std::size_t length,
+    std::uint32_t now_ms) {
+    const auto* client = find_client(token);
+    if (client == nullptr) {
+        return DiscoverySubmitResult::Unauthorized;
+    }
+    ParsedDiscovery parsed{};
+    if (!parse_discovery_packet(packet, length, parsed) ||
+        parsed.header.type != protocol::PacketType::ContactAnnounce ||
+        parsed.header.source_node != local_node_id_ ||
+        parsed.header.sender_hash != client->user_hash) {
+        return DiscoverySubmitResult::InvalidPacket;
+    }
+    if (!discovery_active(now_ms)) {
+        discovery_enabled_ = true;
+        discovery_until_ms_ = now_ms + kDiscoveryWindowMs;
+    }
+    return queue_discovery_outbound(
+               packet, length, parsed.header.type, parsed.header.message_id,
+               kDiscoveryAnnounceRepeats, now_ms)
+               ? DiscoverySubmitResult::Accepted
+               : DiscoverySubmitResult::QueueFull;
+}
+
+DiscoverySubmitResult LocalApiState::submit_discovery_accept(
+    const SessionToken& token,
+    const std::uint8_t* packet,
+    std::size_t length,
+    std::uint32_t now_ms) {
+    const auto* client = find_client(token);
+    if (client == nullptr) {
+        return DiscoverySubmitResult::Unauthorized;
+    }
+    ParsedDiscovery parsed{};
+    if (!parse_discovery_packet(packet, length, parsed) ||
+        parsed.header.type != protocol::PacketType::ContactAccept ||
+        parsed.header.source_node != local_node_id_ ||
+        parsed.header.destination_node == local_node_id_ ||
+        parsed.header.sender_hash != client->user_hash ||
+        !discovery_active(now_ms)) {
+        return DiscoverySubmitResult::InvalidPacket;
+    }
+    return queue_discovery_outbound(
+               packet, length, parsed.header.type, parsed.header.message_id,
+               kDiscoveryAcceptRepeats, now_ms)
+               ? DiscoverySubmitResult::Accepted
+               : DiscoverySubmitResult::QueueFull;
+}
+
+DiscoveryAcceptResult LocalApiState::accept_discovery(
+    const std::uint8_t* packet,
+    std::size_t length,
+    std::uint32_t now_ms,
+    std::int16_t rssi_dbm_x10) {
+    ParsedDiscovery parsed{};
+    if (!parse_discovery_packet(packet, length, parsed) ||
+        parsed.header.source_node == local_node_id_) {
+        return DiscoveryAcceptResult::InvalidPacket;
+    }
+    expire_discovery(now_ms);
+    if (!discovery_enabled_) {
+        return DiscoveryAcceptResult::NotListening;
+    }
+    if (parsed.header.type == protocol::PacketType::ContactAccept) {
+        if (parsed.header.destination_node != local_node_id_) {
+            return DiscoveryAcceptResult::InvalidPacket;
+        }
+        bool recipient_registered = false;
+        for (const auto& client : clients_) {
+            if (client.active && client.user_hash == parsed.header.recipient_hash) {
+                recipient_registered = true;
+            }
+        }
+        if (!recipient_registered) {
+            return DiscoveryAcceptResult::InvalidPacket;
+        }
+    }
+    for (auto& entry : discovery_) {
+        if (entry.active && entry.type == parsed.header.type &&
+            entry.source_node == parsed.header.source_node &&
+            entry.user_hash == parsed.user_hash && entry.nonce == parsed.nonce) {
+            entry.received_ms = now_ms;
+            entry.rssi_dbm_x10 = rssi_dbm_x10;
+            return DiscoveryAcceptResult::Duplicate;
+        }
+    }
+    for (auto& entry : discovery_) {
+        if (!entry.active) {
+            entry.active = true;
+            entry.type = parsed.header.type;
+            entry.source_node = parsed.header.source_node;
+            entry.recipient_hash = parsed.header.recipient_hash;
+            entry.user_hash = parsed.user_hash;
+            entry.public_key = parsed.public_key;
+            entry.nonce = parsed.nonce;
+            entry.label = parsed.label;
+            entry.rssi_dbm_x10 = rssi_dbm_x10;
+            entry.received_ms = now_ms;
+            return DiscoveryAcceptResult::Accepted;
+        }
+    }
+    return DiscoveryAcceptResult::QueueFull;
+}
+
+bool LocalApiState::next_discovery_outbound(
+    std::uint32_t now_ms,
+    std::uint8_t* packet,
+    std::size_t capacity,
+    std::size_t& length) {
+    if (packet == nullptr) {
+        return false;
+    }
+    expire_discovery(now_ms);
+    for (std::size_t index = 0; index < discovery_outbound_count_; ++index) {
+        const auto& queued = discovery_outbound_[index];
+        if (!time_reached(now_ms, queued.next_attempt_ms) ||
+            capacity < queued.length) {
+            continue;
+        }
+        std::copy(queued.bytes.begin(), queued.bytes.begin() + queued.length, packet);
+        length = queued.length;
+        return true;
+    }
+    return false;
+}
+
+bool LocalApiState::record_discovery_attempt(
+    protocol::PacketType type,
+    const MessageId& message_id,
+    std::uint32_t now_ms,
+    bool transmitted,
+    std::uint32_t jitter_ms) {
+    for (std::size_t index = 0; index < discovery_outbound_count_; ++index) {
+        if (discovery_outbound_[index].type != type ||
+            discovery_outbound_[index].message_id != message_id) {
+            continue;
+        }
+        const auto next_ms = now_ms + 600U + std::min(jitter_ms, 5000U);
+        if (transmitted && discovery_outbound_[index].remaining <= 1) {
+            remove_discovery_outbound(index);
+        } else {
+            if (transmitted) {
+                --discovery_outbound_[index].remaining;
+            }
+            discovery_outbound_[index].next_attempt_ms = next_ms;
+        }
+        return true;
+    }
+    return false;
+}
+
+std::size_t LocalApiState::discovery_peers(
+    const SessionToken& token,
+    std::uint32_t now_ms,
+    DiscoveryPeer* peers,
+    std::size_t capacity) {
+    const auto* client = find_client(token);
+    if (client == nullptr || peers == nullptr) {
+        return 0;
+    }
+    expire_discovery(now_ms);
+    std::size_t count = 0;
+    for (const auto& entry : discovery_) {
+        if (!entry.active || count >= capacity ||
+            (entry.type == protocol::PacketType::ContactAccept &&
+             entry.recipient_hash != client->user_hash)) {
+            continue;
+        }
+        auto& peer = peers[count++];
+        peer.type = entry.type;
+        peer.source_node = entry.source_node;
+        peer.user_hash = entry.user_hash;
+        peer.public_key = entry.public_key;
+        peer.nonce = entry.nonce;
+        peer.label = entry.label;
+        peer.rssi_dbm_x10 = entry.rssi_dbm_x10;
+    }
+    return count;
 }
 
 bool LocalApiState::read_inbound(

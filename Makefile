@@ -39,7 +39,8 @@ firmware-routing:
 firmware-local-api:
 	g++ -std=c++17 -Wall -Wextra -Wpedantic -Ifirmware/include \
 		firmware/test/local_api_state_test.cpp firmware/src/local_api_state.cpp \
-		firmware/src/protocol.cpp -o /tmp/mesh_local_api_state_test
+		firmware/src/sha256.cpp firmware/src/protocol.cpp \
+		-o /tmp/mesh_local_api_state_test
 	/tmp/mesh_local_api_state_test
 
 verify: test vet firmware-protocol firmware-routing firmware-local-api firmware

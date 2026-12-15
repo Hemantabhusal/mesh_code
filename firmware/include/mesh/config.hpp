@@ -13,7 +13,7 @@
 
 namespace mesh::config {
 
-inline constexpr char kFirmwareVersion[] = "0.5.0-dev";
+inline constexpr char kFirmwareVersion[] = "0.6.0-dev";
 inline constexpr std::uint8_t kLocalApiVersion = 2;
 inline constexpr std::uint16_t kNodeId = MESH_NODE_ID;
 inline constexpr float kRadioFrequencyMHz = 866.0F;

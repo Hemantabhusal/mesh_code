@@ -31,6 +31,22 @@ class LocalApiService {
     CustodyResult accept_custody_ack(
         const std::uint8_t* packet,
         std::size_t length);
+    DiscoveryAcceptResult accept_discovery(
+        const std::uint8_t* packet,
+        std::size_t length,
+        std::int16_t rssi_dbm_x10);
+    bool next_discovery_outbound(
+        std::uint32_t now_ms,
+        std::uint8_t* packet,
+        std::size_t capacity,
+        std::size_t& length);
+    bool record_discovery_attempt(
+        protocol::PacketType type,
+        const MessageId& message_id,
+        std::uint32_t now_ms,
+        bool transmitted,
+        std::uint32_t jitter_ms);
+    bool has_due_outbound(std::uint32_t now_ms);
     std::size_t inbox_count() const;
 
   private:
@@ -42,6 +58,11 @@ class LocalApiService {
     void handle_outbox();
     void handle_outbox_ack();
     void handle_delivery_confirm();
+    void handle_discovery_enable();
+    void handle_discovery_disable();
+    void handle_discovery_list();
+    void handle_discovery_announce();
+    void handle_discovery_accept();
     void handle_not_found();
 
     bool authorization_token(SessionToken& token);

@@ -45,6 +45,18 @@ bool decode_hex(const String& encoded, std::uint8_t* output, std::size_t output_
     return true;
 }
 
+bool decode_hex_packet(
+    const String& encoded,
+    std::array<std::uint8_t, protocol::kMaxPacketSize>& packet,
+    std::size_t& length) {
+    if (encoded.isEmpty() || encoded.length() % 2 != 0 ||
+        encoded.length() > protocol::kMaxPacketSize * 2) {
+        return false;
+    }
+    length = encoded.length() / 2;
+    return decode_hex(encoded, packet.data(), length);
+}
+
 String encode_hex(const std::uint8_t* input, std::size_t input_size) {
     constexpr char alphabet[] = "0123456789abcdef";
     String encoded;
@@ -87,6 +99,11 @@ bool LocalApiService::begin(bool radio_ready) {
     server_.on("/v1/delivery/confirm", HTTP_POST, [this]() {
         handle_delivery_confirm();
     });
+    server_.on("/v1/discovery/enable", HTTP_POST, [this]() { handle_discovery_enable(); });
+    server_.on("/v1/discovery/disable", HTTP_POST, [this]() { handle_discovery_disable(); });
+    server_.on("/v1/discovery", HTTP_GET, [this]() { handle_discovery_list(); });
+    server_.on("/v1/discovery/announce", HTTP_POST, [this]() { handle_discovery_announce(); });
+    server_.on("/v1/discovery/respond", HTTP_POST, [this]() { handle_discovery_accept(); });
     server_.onNotFound([this]() { handle_not_found(); });
     server_.begin();
 
@@ -126,6 +143,38 @@ CustodyResult LocalApiService::accept_custody_ack(
     const std::uint8_t* packet,
     std::size_t length) {
     return state_.accept_custody_ack(packet, length);
+}
+
+DiscoveryAcceptResult LocalApiService::accept_discovery(
+    const std::uint8_t* packet,
+    std::size_t length,
+    std::int16_t rssi_dbm_x10) {
+    return state_.accept_discovery(
+        packet, length, static_cast<std::uint32_t>(millis()), rssi_dbm_x10);
+}
+
+bool LocalApiService::next_discovery_outbound(
+    std::uint32_t now_ms,
+    std::uint8_t* packet,
+    std::size_t capacity,
+    std::size_t& length) {
+    return state_.next_discovery_outbound(now_ms, packet, capacity, length);
+}
+
+bool LocalApiService::record_discovery_attempt(
+    protocol::PacketType type,
+    const MessageId& message_id,
+    std::uint32_t now_ms,
+    bool transmitted,
+    std::uint32_t jitter_ms) {
+    return state_.record_discovery_attempt(
+        type, message_id, now_ms, transmitted, jitter_ms);
+}
+
+bool LocalApiService::has_due_outbound(std::uint32_t now_ms) {
+    std::array<std::uint8_t, protocol::kMaxPacketSize> packet{};
+    std::size_t length = 0;
+    return state_.next_outbound(now_ms, packet.data(), packet.size(), length);
 }
 
 std::size_t LocalApiService::inbox_count() const {
@@ -406,6 +455,133 @@ void LocalApiService::handle_outbox_ack() {
         return;
     case RemoveResult::StorageError:
         send_error(500, "storage_error");
+        return;
+    }
+}
+
+void LocalApiService::handle_discovery_enable() {
+    SessionToken token{};
+    if (!authorization_token(token) || !state_.authorized(token)) {
+        send_error(401, "unauthorized");
+        return;
+    }
+    state_.enable_discovery(static_cast<std::uint32_t>(millis()));
+    server_.send(204);
+}
+
+void LocalApiService::handle_discovery_disable() {
+    SessionToken token{};
+    if (!authorization_token(token) || !state_.authorized(token)) {
+        send_error(401, "unauthorized");
+        return;
+    }
+    state_.disable_discovery();
+    server_.send(204);
+}
+
+void LocalApiService::handle_discovery_list() {
+    SessionToken token{};
+    if (!authorization_token(token) || !state_.authorized(token)) {
+        send_error(401, "unauthorized");
+        return;
+    }
+    const auto now_ms = static_cast<std::uint32_t>(millis());
+    std::array<DiscoveryPeer, kDiscoveryCapacity> peers{};
+    const auto count = state_.discovery_peers(
+        token, now_ms, peers.data(), peers.size());
+    String response = "{\"pairing_active\":";
+    response += state_.discovery_active(now_ms) ? "true" : "false";
+    response += ",\"peers\":[";
+    for (std::size_t index = 0; index < count; ++index) {
+        if (index != 0) {
+            response += ',';
+        }
+        response += "{\"kind\":\"";
+        response += peers[index].type == protocol::PacketType::ContactAnnounce
+                        ? "announce"
+                        : "accept";
+        response += "\",\"source_node\":";
+        response += peers[index].source_node;
+        response += ",\"user_hash\":\"";
+        response += encode_hex(peers[index].user_hash.data(), peers[index].user_hash.size());
+        response += "\",\"public_key\":\"";
+        response += encode_hex(peers[index].public_key.data(), peers[index].public_key.size());
+        response += "\",\"nonce\":\"";
+        response += encode_hex(peers[index].nonce.data(), peers[index].nonce.size());
+        response += "\",\"label\":\"";
+        response += peers[index].label.data();
+        response += "\",\"rssi_dbm_x10\":";
+        response += peers[index].rssi_dbm_x10;
+        response += "}";
+    }
+    response += "]}";
+    server_.send(200, kJsonContentType, response);
+}
+
+void LocalApiService::handle_discovery_announce() {
+    SessionToken token{};
+    if (!authorization_token(token) || !state_.authorized(token)) {
+        send_error(401, "unauthorized");
+        return;
+    }
+    if (!server_.hasArg("packet")) {
+        send_error(400, "missing_packet");
+        return;
+    }
+    std::array<std::uint8_t, protocol::kMaxPacketSize> packet{};
+    std::size_t packet_length = 0;
+    if (!decode_hex_packet(server_.arg("packet"), packet, packet_length)) {
+        send_error(422, "invalid_packet");
+        return;
+    }
+    switch (state_.submit_discovery_announce(
+        token, packet.data(), packet_length,
+        static_cast<std::uint32_t>(millis()))) {
+    case DiscoverySubmitResult::Accepted:
+        server_.send(202, kJsonContentType, "{\"status\":\"discovery_queued\"}");
+        return;
+    case DiscoverySubmitResult::Unauthorized:
+        send_error(401, "unauthorized");
+        return;
+    case DiscoverySubmitResult::QueueFull:
+        send_error(503, "discovery_queue_full");
+        return;
+    case DiscoverySubmitResult::InvalidPacket:
+        send_error(422, "invalid_packet");
+        return;
+    }
+}
+
+void LocalApiService::handle_discovery_accept() {
+    SessionToken token{};
+    if (!authorization_token(token) || !state_.authorized(token)) {
+        send_error(401, "unauthorized");
+        return;
+    }
+    if (!server_.hasArg("packet")) {
+        send_error(400, "missing_packet");
+        return;
+    }
+    std::array<std::uint8_t, protocol::kMaxPacketSize> packet{};
+    std::size_t packet_length = 0;
+    if (!decode_hex_packet(server_.arg("packet"), packet, packet_length)) {
+        send_error(422, "invalid_packet");
+        return;
+    }
+    switch (state_.submit_discovery_accept(
+        token, packet.data(), packet_length,
+        static_cast<std::uint32_t>(millis()))) {
+    case DiscoverySubmitResult::Accepted:
+        server_.send(202, kJsonContentType, "{\"status\":\"discovery_queued\"}");
+        return;
+    case DiscoverySubmitResult::Unauthorized:
+        send_error(401, "unauthorized");
+        return;
+    case DiscoverySubmitResult::QueueFull:
+        send_error(503, "discovery_queue_full");
+        return;
+    case DiscoverySubmitResult::InvalidPacket:
+        send_error(422, "invalid_packet");
         return;
     }
 }

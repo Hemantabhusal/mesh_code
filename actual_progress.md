@@ -20,6 +20,7 @@
 | 2. Identity, E2EE and direct messaging | Complete | Twenty A-to-Z decryptions, one reverse message, recipient isolation, size rejection, metadata-only logs and RAM-loss-on-reset passed physically. |
 | 3. Mailbox, ACK and offline queue | Complete | A/Z hardware proved durable offline delivery, destination and sender restart recovery, bounded expiry, authenticated final delivery and terminal cleanup. |
 | 4. Multiple users per node | Complete | Two independent Linux profiles shared Node Z while a Windows profile used Node A; bidirectional recipient isolation passed physically. |
+| Nearby LoRa pairing | Implemented, hardware acceptance pending | Host tests pass for codecs, RAM-only discovery state (bounded repeats, expiry, tamper rejection, recipient filtering), node API and GUI guards; physical two-node pairing test still to run. |
 | 5. One-hop relay | Algorithm foundation | ETX candidate selection passes host tests; hardware forwarding is not implemented. |
 | 6. Route repair | Algorithm foundation | Candidate selection exists; failure detection and hardware recovery are not integrated. |
 | 7. Evaluation and demo hardening | Not started | Phase 0 measurements exist, but formal scenario evaluation has not started. |
@@ -197,6 +198,41 @@ running users can be distinguished.
 proves two users can share one node under low traffic. It does not claim a
 simultaneous two-users-on-each-node run, which is unnecessary for the stated
 exit condition.
+
+## Nearby LoRa Pairing Summary
+
+**Objective:** Exchange public X25519 contact cards between users attached to
+different nodes without QR images, using a short opt-in radio pairing window
+for directly neighbouring nodes.
+
+**Implemented boundary:** New packet types `CONTACT_ANNOUNCE` (`0x09`,
+broadcast destination) and `CONTACT_ACCEPT` (`0x0a`, unicast to the
+announcer's node) carry a compact binary card (label, 32-byte public key,
+8-byte user hash, 16-byte nonce) with TTL 1. Firmware keeps pending entries
+and outbound discovery only in RAM, repeats an announce at most 3 times and
+an accept at most 2 times, validates `SHA256(public_key)[:8]` against both
+the payload hash and the header sender hash using a portable SHA-256, and
+transmits discovery only when no durable DATA packet is due. The Go client
+enables a 2-minute window on its local node, polls `/v1/discovery`, prompts
+for explicit accept, derives the same 6-digit verification code on both
+sides, and saves through the same `AddContactCard` path as QR import. QR
+exchange remains the fallback, including for two users sharing one node.
+
+**Evidence (host/build):** Go unit tests cover packet round-trip/Card
+equivalence, tamper rejection, symmetric SAS derivation, discovery API
+contracts, `AddContactCard`, and the GUI connection guard. Portable C++
+tests cover SHA-256 vectors, announce storage/deduplication, queue repeat
+counts, accept recipient filtering, expiry, and tamper rejection.
+`make verify` passed (Go tests/vet, protocol, routing, local-API state, and
+the `node_a` PlatformIO build; `node_z` also compiled separately) at
+implementation time.
+
+**Physical acceptance (pending, user test):** Flash `0.6.0-dev` on two nodes,
+connect each laptop to its own `MeshNode-<id>` AP, enable Nearby on both
+within direct range (~50 m test), accept, compare codes, save, then exchange
+a normal encrypted message. Confirm from metadata-only serial logs that
+discovery produced at most a few `DISCOVERY_TX` packets and that an
+in-flight message still delivers.
 
 ## Entry Template
 

@@ -36,6 +36,23 @@ func (s *Service) ImportContact(imagePath, displayName string) (Contact, error) 
 	if err != nil {
 		return Contact{}, err
 	}
+	return s.AddContactCard(card, displayName)
+}
+
+// AddContactCard stores an already-decoded contact card under a local alias.
+// QR import and nearby-radio pairing share this path so both apply identical
+// validation, duplicate handling, and name rules.
+func (s *Service) AddContactCard(card contact.Card, displayName string) (Contact, error) {
+	displayName = strings.TrimSpace(displayName)
+	if displayName == "" {
+		return Contact{}, fmt.Errorf("contact name cannot be empty")
+	}
+	if len([]rune(displayName)) > 64 {
+		return Contact{}, fmt.Errorf("contact name exceeds 64 characters")
+	}
+	if _, err := card.Marshal(); err != nil {
+		return Contact{}, err
+	}
 	if err := s.contacts.Save(card); err != nil {
 		return Contact{}, err
 	}

@@ -306,6 +306,111 @@ func (c *Client) AcknowledgeOutbox(ctx context.Context, messageID protocol.Messa
 	return c.postAuthorizedNoContent(ctx, "/v1/outbox/ack", form)
 }
 
+// DiscoveryPeer is one RAM-only nearby-pairing entry held by the local node.
+type DiscoveryPeer struct {
+	Kind       string `json:"kind"`
+	SourceNode uint16 `json:"source_node"`
+	UserHash   string `json:"user_hash"`
+	PublicKey  string `json:"public_key"`
+	Nonce      string `json:"nonce"`
+	Label      string `json:"label"`
+	RSSIDbmX10 int16  `json:"rssi_dbm_x10"`
+}
+
+type DiscoverySnapshot struct {
+	PairingActive bool            `json:"pairing_active"`
+	Peers         []DiscoveryPeer `json:"peers"`
+}
+
+// EnableDiscovery opens the node's 2-minute pairing window: it will accept
+// inbound announces/accepts over LoRa and hold them in RAM only.
+func (c *Client) EnableDiscovery(ctx context.Context) error {
+	return c.postAuthorizedNoContent(ctx, "/v1/discovery/enable", url.Values{})
+}
+
+// DisableDiscovery closes the pairing window and clears pending peers.
+func (c *Client) DisableDiscovery(ctx context.Context) error {
+	return c.postAuthorizedNoContent(ctx, "/v1/discovery/disable", url.Values{})
+}
+
+// DiscoveryPeers returns the node's current pairing snapshot. Announce peers
+// are visible to any registered client; accept peers only to the addressed
+// client, matching firmware filtering.
+func (c *Client) DiscoveryPeers(ctx context.Context) (DiscoverySnapshot, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/discovery", nil)
+	if err != nil {
+		return DiscoverySnapshot{}, fmt.Errorf("create discovery request: %w", err)
+	}
+	if err := c.authorize(request); err != nil {
+		return DiscoverySnapshot{}, err
+	}
+	response, body, err := c.do(request)
+	if err != nil {
+		return DiscoverySnapshot{}, err
+	}
+	if response.StatusCode != http.StatusOK {
+		return DiscoverySnapshot{}, responseError(response.StatusCode, body)
+	}
+	var snapshot DiscoverySnapshot
+	if err := json.Unmarshal(body, &snapshot); err != nil {
+		return DiscoverySnapshot{}, fmt.Errorf("decode discovery snapshot: %w", err)
+	}
+	if len(snapshot.Peers) > 4 {
+		return DiscoverySnapshot{}, fmt.Errorf("node returned too many discovery peers")
+	}
+	for _, peer := range snapshot.Peers {
+		if peer.SourceNode == 0 ||
+			(peer.Kind != "announce" && peer.Kind != "accept") ||
+			!validHexLength(peer.UserHash, 8) ||
+			!validHexLength(peer.PublicKey, 32) ||
+			!validHexLength(peer.Nonce, 16) {
+			return DiscoverySnapshot{}, fmt.Errorf("node returned an invalid discovery peer")
+		}
+	}
+	return snapshot, nil
+}
+
+func validHexLength(encoded string, byteCount int) bool {
+	decoded, err := hex.DecodeString(encoded)
+	return err == nil && len(decoded) == byteCount
+}
+
+// SubmitDiscoveryAnnounce queues a broadcast CONTACT_ANNOUNCE packet on the
+// local node for bounded-repeat LoRa transmission during pairing.
+func (c *Client) SubmitDiscoveryAnnounce(ctx context.Context, packet []byte) error {
+	return c.submitDiscoveryPacket(ctx, "/v1/discovery/announce", packet)
+}
+
+// SubmitDiscoveryAccept queues a unicast CONTACT_ACCEPT packet on the local
+// node for bounded-repeat LoRa transmission during pairing.
+func (c *Client) SubmitDiscoveryAccept(ctx context.Context, packet []byte) error {
+	return c.submitDiscoveryPacket(ctx, "/v1/discovery/respond", packet)
+}
+
+func (c *Client) submitDiscoveryPacket(ctx context.Context, path string, packet []byte) error {
+	if len(packet) < protocol.HeaderSize || len(packet) > protocol.MaxPacketSize {
+		return fmt.Errorf("discovery packet length %d out of range", len(packet))
+	}
+	form := url.Values{"packet": {hex.EncodeToString(packet)}}
+	request, err := http.NewRequestWithContext(
+		ctx, http.MethodPost, c.baseURL+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		return fmt.Errorf("create discovery request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if err := c.authorize(request); err != nil {
+		return err
+	}
+	response, body, err := c.do(request)
+	if err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusAccepted {
+		return responseError(response.StatusCode, body)
+	}
+	return nil
+}
+
 func (c *Client) postAuthorizedNoContent(ctx context.Context, path string, form url.Values) error {
 	request, err := http.NewRequestWithContext(
 		ctx,

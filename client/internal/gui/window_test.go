@@ -520,6 +520,38 @@ func TestWindowAutomaticSyncBacksOffAfterFailure(t *testing.T) {
 	}
 }
 
+func TestNearbyRequiresNodeConnection(t *testing.T) {
+	directory := t.TempDir()
+	historyStore, err := history.Open(directory)
+	if err != nil {
+		t.Fatalf("history.Open() error = %v", err)
+	}
+	defer historyStore.Close()
+	identity, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity() error = %v", err)
+	}
+	application := test.NewApp()
+	defer application.Quit()
+	view, err := NewWindow(
+		application.NewWindow("Mesh"), identity,
+		chat.NewService(contact.NewStore(directory), historyStore),
+		directory, nil, "", nil)
+	if err != nil {
+		t.Fatalf("NewWindow() error = %v", err)
+	}
+	if view.nearbyButton == nil || view.nearbyButton.Text != "Nearby" {
+		t.Fatalf("nearby button = %#v, want Nearby toggle", view.nearbyButton)
+	}
+	view.toggleNearby()
+	if view.nearbyActive {
+		t.Fatal("nearby pairing activated without a node connection")
+	}
+	if view.status.Text != "Connect to a node before using Nearby pairing." {
+		t.Fatalf("status = %q", view.status.Text)
+	}
+}
+
 func TestFormatStateUsesPhase3TransportLabels(t *testing.T) {
 	tests := map[history.State]string{
 		history.StateSubmitting:   "Submitting",

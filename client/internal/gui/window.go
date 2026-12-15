@@ -67,6 +67,11 @@ type Window struct {
 	connectionDot            *canvas.Circle
 	connectionStatus         *widget.Label
 	checkButton              *widget.Button
+	nearbyButton             *widget.Button
+	nearbyActive             bool
+	nearbyCancel             context.CancelFunc
+	nearbyNonce              [16]byte
+	nearbyPrompted           map[string]bool
 	automaticSyncCancel      context.CancelFunc
 	automaticSyncRetryAfter  time.Time
 	automaticSyncStatus      string
@@ -125,6 +130,8 @@ func NewWindow(
 	view.sendButton.Disable()
 	view.checkButton = widget.NewButtonWithIcon("Sync now", theme.ViewRefreshIcon(), view.checkMessages)
 	view.checkButton.Disable()
+	view.nearbyPrompted = make(map[string]bool)
+	view.nearbyButton = widget.NewButtonWithIcon("Nearby", theme.SearchIcon(), view.toggleNearby)
 	view.appearanceButton = widget.NewButtonWithIcon("", theme.ColorPaletteIcon(), view.toggleAppearance)
 
 	window.SetContent(view.content())
@@ -140,7 +147,7 @@ func NewWindow(
 func (w *Window) content() fyne.CanvasObject {
 	addContact := widget.NewButtonWithIcon("Add Contact", theme.ContentAddIcon(), w.openContactImage)
 	showQR := widget.NewButtonWithIcon("My QR", theme.AccountIcon(), w.showOwnQR)
-	tools := container.NewGridWithColumns(2, addContact, showQR)
+	tools := container.NewGridWithColumns(3, addContact, showQR, w.nearbyButton)
 
 	brand := widget.NewLabelWithStyle("Mesh", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	tagline := widget.NewLabel("Offline LoRa messenger")

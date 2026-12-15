@@ -1,11 +1,13 @@
 #include "mesh/local_api_state.hpp"
 #include "mesh/protocol.hpp"
+#include "mesh/sha256.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 using mesh::local_api::InboxResult;
@@ -45,6 +47,10 @@ constexpr SessionToken kTokenD{{
     0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58,
     0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f, 0x60,
 }};
+
+// SHA-256(0x00..0x1f)[:8] and SHA-256(0xa0..0xbf)[:8].
+constexpr UserHash kHashA{0x63, 0x0d, 0xcd, 0x29, 0x66, 0xc4, 0x33, 0x66};
+constexpr UserHash kHashB{0x00, 0xe9, 0x88, 0x67, 0x7e, 0xec, 0xf9, 0x4c};
 
 struct PacketFields {
     UserHash sender{kUserA};
@@ -132,6 +138,63 @@ std::size_t make_custody_ack(
     assert(mesh::protocol::encode_header(
         header, 0, encoded.data(), encoded.size()));
     return mesh::protocol::kHeaderSize;
+}
+
+std::size_t make_discovery_packet(
+    mesh::protocol::PacketType type,
+    std::uint16_t source_node,
+    std::uint16_t destination_node,
+    const UserHash& sender,
+    const UserHash& recipient,
+    const std::array<std::uint8_t, 32>& public_key,
+    const UserHash& user_hash,
+    std::uint8_t nonce_marker,
+    const char* label,
+    std::array<std::uint8_t, mesh::protocol::kMaxPacketSize>& encoded) {
+    const std::size_t label_length = std::strlen(label);
+    const std::size_t payload_length = 2 + label_length + 32 + 8 + 16;
+    mesh::protocol::Header header{};
+    header.version = mesh::protocol::kVersion2;
+    header.type = type;
+    header.ttl = 1;
+    header.source_node = source_node;
+    header.destination_node = destination_node;
+    header.next_hop_node = destination_node;
+    for (std::size_t index = 0; index < header.message_id.size(); ++index) {
+        header.message_id[index] = static_cast<std::uint8_t>(nonce_marker + index);
+    }
+    header.sender_hash = sender;
+    header.recipient_hash = recipient;
+    assert(mesh::protocol::encode_header(
+        header, static_cast<std::uint16_t>(payload_length),
+        encoded.data(), encoded.size()));
+    std::uint8_t* payload = encoded.data() + mesh::protocol::kHeaderSize;
+    payload[0] = 1;
+    payload[1] = static_cast<std::uint8_t>(label_length);
+    std::memcpy(payload + 2, label, label_length);
+    std::memcpy(payload + 2 + label_length, public_key.data(), 32);
+    std::memcpy(payload + 2 + label_length + 32, user_hash.data(), 8);
+    for (std::size_t index = 0; index < 16; ++index) {
+        payload[2 + label_length + 40 + index] =
+            static_cast<std::uint8_t>(nonce_marker + 0x40 + index);
+    }
+    return mesh::protocol::kHeaderSize + payload_length;
+}
+
+std::array<std::uint8_t, 32> discovery_public_key_a() {
+    std::array<std::uint8_t, 32> key{};
+    for (std::size_t index = 0; index < key.size(); ++index) {
+        key[index] = static_cast<std::uint8_t>(index);
+    }
+    return key;
+}
+
+std::array<std::uint8_t, 32> discovery_public_key_b() {
+    std::array<std::uint8_t, 32> key{};
+    for (std::size_t index = 0; index < key.size(); ++index) {
+        key[index] = static_cast<std::uint8_t>(0xa0 + index);
+    }
+    return key;
 }
 
 std::uint16_t test_read_u16(const std::uint8_t* input) {
@@ -814,5 +877,155 @@ int main() {
         const auto length = make_packet(PacketFields{}, packet, 0xfe);
         assert(destination.accept_inbound(packet.data(), length) ==
                InboxResult::QueueFull);
+    }
+
+    {
+        std::array<std::uint8_t, 32> digest{};
+        mesh::crypto::sha256(nullptr, 0, digest);
+        const std::array<std::uint8_t, 32> empty_expected{
+            0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4,
+            0xc8, 0x99, 0x6f, 0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b,
+            0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55};
+        assert(digest == empty_expected);
+        const auto* abc = reinterpret_cast<const std::uint8_t*>("abc");
+        mesh::crypto::sha256(abc, 3, digest);
+        const std::array<std::uint8_t, 32> abc_expected{
+            0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40,
+            0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17,
+            0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad};
+        assert(digest == abc_expected);
+    }
+
+    {
+        // Announce received while listening is stored ephemerally, deduped,
+        // and invisible after the pairing window is disabled.
+        MemoryPersistence persistence;
+        LocalApiState state(4, &persistence);
+        assert(state.begin());
+        assert(state.register_client(kHashB, kTokenB));
+        const UserHash zero_hash{};
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_discovery_packet(
+            mesh::protocol::PacketType::ContactAnnounce,
+            1, mesh::protocol::kBroadcastNodeId, kHashA, zero_hash,
+            discovery_public_key_a(), kHashA, 0x11, "mesh-client-a", packet);
+        assert(state.accept_discovery(packet.data(), length, 1000, -150) ==
+               mesh::local_api::DiscoveryAcceptResult::NotListening);
+        state.enable_discovery(1000);
+        assert(state.accept_discovery(packet.data(), length, 1000, -150) ==
+               mesh::local_api::DiscoveryAcceptResult::Accepted);
+        assert(state.accept_discovery(packet.data(), length, 1100, -140) ==
+               mesh::local_api::DiscoveryAcceptResult::Duplicate);
+        assert(persistence.save_count == 0);
+
+        std::array<mesh::local_api::DiscoveryPeer, 4> peers{};
+        assert(state.discovery_peers(kTokenB, 1200, peers.data(), peers.size()) == 1);
+        assert(peers[0].type == mesh::protocol::PacketType::ContactAnnounce);
+        assert(peers[0].source_node == 1);
+        assert(peers[0].user_hash == kHashA);
+        assert(peers[0].public_key == discovery_public_key_a());
+        assert(std::strcmp(peers[0].label.data(), "mesh-client-a") == 0);
+        assert(peers[0].rssi_dbm_x10 == -140);
+
+        auto tampered = packet;
+        tampered[mesh::protocol::kHeaderSize + 2 + 13] ^= 0xff;
+        assert(state.accept_discovery(tampered.data(), length, 1300, -150) ==
+               mesh::local_api::DiscoveryAcceptResult::InvalidPacket);
+
+        state.disable_discovery();
+        assert(state.discovery_peers(kTokenB, 1400, peers.data(), peers.size()) == 0);
+    }
+
+    {
+        // Outbound announce is queued RAM-only and sent exactly three times
+        // with a scheduling gap, independent of the durable DATA queue.
+        MemoryPersistence persistence;
+        LocalApiState state(1, &persistence);
+        assert(state.begin());
+        assert(state.register_client(kHashA, kTokenA));
+        const UserHash zero_hash{};
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_discovery_packet(
+            mesh::protocol::PacketType::ContactAnnounce,
+            1, mesh::protocol::kBroadcastNodeId, kHashA, zero_hash,
+            discovery_public_key_a(), kHashA, 0x21, "mesh-client-a", packet);
+        assert(state.submit_discovery_announce(
+                   kTokenB, packet.data(), length, 0) ==
+               mesh::local_api::DiscoverySubmitResult::Unauthorized);
+        assert(state.submit_discovery_announce(
+                   kTokenA, packet.data(), length, 0) ==
+               mesh::local_api::DiscoverySubmitResult::Accepted);
+        assert(persistence.save_count == 0);
+        assert(state.queued_count() == 0);
+
+        mesh::local_api::MessageId message_id{};
+        std::copy(packet.begin() + 10, packet.begin() + 26, message_id.begin());
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> due{};
+        std::size_t due_length = 0;
+        for (std::uint32_t attempt = 0; attempt < 3; ++attempt) {
+            const auto now = attempt * 600U;
+            assert(state.next_discovery_outbound(
+                now, due.data(), due.size(), due_length));
+            assert(due_length == length);
+            assert(state.record_discovery_attempt(
+                mesh::protocol::PacketType::ContactAnnounce, message_id, now,
+                true, 0));
+            assert(!state.next_discovery_outbound(
+                now, due.data(), due.size(), due_length));
+        }
+        assert(!state.next_discovery_outbound(
+            100000, due.data(), due.size(), due_length));
+    }
+
+    {
+        // Accept packets are unicast to the announcer node and, on the
+        // announcer's node, visible only to the addressed local client.
+        LocalApiState state(1);
+        assert(state.register_client(kHashA, kTokenA));
+        assert(state.register_client(kUserC, kTokenC));
+        state.enable_discovery(5000);
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_discovery_packet(
+            mesh::protocol::PacketType::ContactAccept,
+            4, 1, kHashB, kHashA,
+            discovery_public_key_b(), kHashB, 0x31, "mesh-client-z", packet);
+        assert(state.accept_discovery(packet.data(), length, 5000, -120) ==
+               mesh::local_api::DiscoveryAcceptResult::Accepted);
+        std::array<mesh::local_api::DiscoveryPeer, 4> peers{};
+        assert(state.discovery_peers(kTokenA, 5100, peers.data(), peers.size()) == 1);
+        assert(peers[0].type == mesh::protocol::PacketType::ContactAccept);
+        assert(state.discovery_peers(kTokenC, 5100, peers.data(), peers.size()) == 0);
+        assert(state.discovery_peers(kTokenA, 5000 + mesh::local_api::kDiscoveryWindowMs,
+                                     peers.data(), peers.size()) == 0);
+    }
+
+    {
+        // Accept submission requires an active pairing window and queues
+        // exactly two transmissions.
+        LocalApiState state(4);
+        assert(state.register_client(kHashB, kTokenB));
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+        const auto length = make_discovery_packet(
+            mesh::protocol::PacketType::ContactAccept,
+            4, 1, kHashB, kHashA,
+            discovery_public_key_b(), kHashB, 0x41, "mesh-client-z", packet);
+        assert(state.submit_discovery_accept(kTokenB, packet.data(), length, 0) ==
+               mesh::local_api::DiscoverySubmitResult::InvalidPacket);
+        state.enable_discovery(0);
+        assert(state.submit_discovery_accept(kTokenB, packet.data(), length, 0) ==
+               mesh::local_api::DiscoverySubmitResult::Accepted);
+        mesh::local_api::MessageId message_id{};
+        std::copy(packet.begin() + 10, packet.begin() + 26, message_id.begin());
+        std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> due{};
+        std::size_t due_length = 0;
+        assert(state.next_discovery_outbound(0, due.data(), due.size(), due_length));
+        assert(state.record_discovery_attempt(
+            mesh::protocol::PacketType::ContactAccept, message_id, 0, true, 0));
+        assert(!state.next_discovery_outbound(0, due.data(), due.size(), due_length));
+        assert(state.next_discovery_outbound(600, due.data(), due.size(), due_length));
+        assert(state.record_discovery_attempt(
+            mesh::protocol::PacketType::ContactAccept, message_id, 600, true, 0));
+        assert(!state.next_discovery_outbound(
+            1200, due.data(), due.size(), due_length));
     }
 }

@@ -33,6 +33,11 @@ protocol/    Language-independent packet specification
   survive restart, retry automatically, and use non-destructive client pulls.
 - Node-level custody acknowledgements plus HPKE-authenticated client delivery
   acknowledgements; only the latter can produce the visible `delivered` state.
+- Opt-in **Nearby** pairing over LoRa: while both users enable a 2-minute
+  pairing window on their own nodes, the nodes exchange public contact cards
+  directly (TTL 1, RAM-only, a bounded burst of at most a few packets), each
+  user accepts and compares a 6-digit verification code, and both sides save
+  the contact without a QR image. QR exchange remains available as fallback.
 
 Phase 2 passed its physical acceptance run on logical Nodes A and Z: 20 direct
 A-to-Z messages and one reverse message were received and decrypted, the
@@ -237,6 +242,11 @@ POST /v1/pull/ack
 GET  /v1/outbox
 POST /v1/outbox/ack
 POST /v1/delivery/confirm
+POST /v1/discovery/enable
+POST /v1/discovery/disable
+GET  /v1/discovery
+POST /v1/discovery/announce
+POST /v1/discovery/respond
 ```
 
 `POST /v1/send` reports `accepted_durable` only after the opaque packet is in a
@@ -261,3 +271,35 @@ opt-in physical API check with:
 cd client
 MESH_NODE_INTEGRATION_URL=http://192.168.4.1 go test -count=1 -run TestHardwareLocalAPI -v ./internal/nodeapi
 ```
+
+## Nearby LoRa Pairing (public-key exchange without QR)
+
+Each laptop only ever talks Wi-Fi to **its own** node; the two nodes are on
+separate `MeshNode-<id>` access points, so laptop-to-laptop LAN discovery
+cannot cross between them. Nearby pairing instead lets the **nodes exchange
+the public contact cards over LoRa** while both users explicitly enable
+pairing, which is designed for the two users (and nodes) being in direct
+radio range — for example within 50 m with no relay in between.
+
+To test it:
+
+1. Flash both nodes with firmware `0.6.0-dev` (`make firmware-upload NODE=node_a|node_z PORT=<serial>`).
+2. Connect each laptop to its own node's access point and launch the GUI
+   with separate profiles as in the Phase 4 setup above.
+3. On **both** GUIs, click **Nearby** within a few seconds of each other and
+   keep them in direct LoRa range.
+4. The user who sees a pairing request message clicks **Accept**; the
+   accepting node sends its card back over LoRa. Both screens show the same
+   6-digit verification code — compare it out loud, then both click
+   **Confirm & Save** and set a local name for the new contact.
+5. Pairing turns itself off after 2 minutes or as soon as a contact is saved.
+
+Traffic and safety bounds: pairing is silent while disabled; an announce is
+repeated at most 3 times and an accept at most 2 times (each roughly
+0.2 s of airtime), discovery packets are TTL 1 and never enter the durable
+LittleFS queues, nodes only transmit discovery when no durable DATA packet
+is due (after the same CAD/backoff as messages), and pending cards live only
+in each node's RAM for the pairing window. Serial logs stay metadata-only
+(`DISCOVERY_RX` / `DISCOVERY_TX` with node IDs and status). Two users sharing
+a **single** node cannot discover each other this way because the shared node
+cannot receive its own broadcast; use QR exchange for that same-node case.
