@@ -20,7 +20,11 @@ enum class PacketType : std::uint8_t {
     DeliveryAcknowledgement = 0x06,
     NegativeAcknowledgement = 0x07,
     CustodyAcknowledgement = 0x08,
+    ContactAnnounce = 0x09,
+    ContactAccept = 0x0a,
 };
+
+inline constexpr std::uint16_t kBroadcastNodeId = 0xffffU;
 
 inline constexpr std::uint8_t kFlagAckRequested = 1U << 0U;
 inline constexpr std::uint8_t kFlagRelayed = 1U << 1U;

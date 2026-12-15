@@ -22,6 +22,16 @@ inline constexpr std::size_t kMaximumSnapshotSize =
     8 + kPersistentOutboundCapacity * (8 + protocol::kMaxPacketSize) +
     kPersistentInboundCapacity * (2 + protocol::kMaxPacketSize) + 4;
 
+// Ephemeral, RAM-only nearby pairing. Discovery traffic is a bounded burst of
+// CONTACT_ANNOUNCE/CONTACT_ACCEPT packets with TTL 1; it is never persisted to
+// LittleFS and never competes with durable DATA queue slots.
+inline constexpr std::size_t kDiscoveryCapacity = 4;
+inline constexpr std::size_t kDiscoveryOutboundCapacity = 4;
+inline constexpr std::size_t kDiscoveryMaxLabelBytes = 16;
+inline constexpr std::uint32_t kDiscoveryWindowMs = 120000;
+inline constexpr std::uint8_t kDiscoveryAnnounceRepeats = 3;
+inline constexpr std::uint8_t kDiscoveryAcceptRepeats = 2;
+
 using UserHash = std::array<std::uint8_t, 8>;
 using MessageId = std::array<std::uint8_t, 16>;
 
@@ -70,6 +80,31 @@ enum class TransportState : std::uint8_t {
 struct OutboxStatus {
     MessageId message_id{};
     TransportState state{};
+};
+
+enum class DiscoverySubmitResult : std::uint8_t {
+    Accepted,
+    Unauthorized,
+    InvalidPacket,
+    QueueFull,
+};
+
+enum class DiscoveryAcceptResult : std::uint8_t {
+    Accepted,
+    Duplicate,
+    NotListening,
+    InvalidPacket,
+    QueueFull,
+};
+
+struct DiscoveryPeer {
+    protocol::PacketType type{};
+    std::uint16_t source_node{};
+    UserHash user_hash{};
+    std::array<std::uint8_t, 32> public_key{};
+    std::array<std::uint8_t, 16> nonce{};
+    std::array<char, kDiscoveryMaxLabelBytes + 1> label{};
+    std::int16_t rssi_dbm_x10{};
 };
 
 class LocalApiState {
@@ -121,6 +156,41 @@ class LocalApiState {
         OutboxStatus* statuses,
         std::size_t capacity) const;
 
+    void enable_discovery(std::uint32_t now_ms);
+    void disable_discovery();
+    bool discovery_active(std::uint32_t now_ms);
+    DiscoverySubmitResult submit_discovery_announce(
+        const SessionToken& token,
+        const std::uint8_t* packet,
+        std::size_t length,
+        std::uint32_t now_ms);
+    DiscoverySubmitResult submit_discovery_accept(
+        const SessionToken& token,
+        const std::uint8_t* packet,
+        std::size_t length,
+        std::uint32_t now_ms);
+    DiscoveryAcceptResult accept_discovery(
+        const std::uint8_t* packet,
+        std::size_t length,
+        std::uint32_t now_ms,
+        std::int16_t rssi_dbm_x10);
+    bool next_discovery_outbound(
+        std::uint32_t now_ms,
+        std::uint8_t* packet,
+        std::size_t capacity,
+        std::size_t& length);
+    bool record_discovery_attempt(
+        protocol::PacketType type,
+        const MessageId& message_id,
+        std::uint32_t now_ms,
+        bool transmitted,
+        std::uint32_t jitter_ms);
+    std::size_t discovery_peers(
+        const SessionToken& token,
+        std::uint32_t now_ms,
+        DiscoveryPeer* peers,
+        std::size_t capacity);
+
     std::size_t registered_count() const;
     std::size_t queued_count() const;
     std::size_t inbox_count() const;
@@ -147,6 +217,38 @@ class LocalApiState {
         std::size_t length{};
     };
 
+    struct DiscoveryEntry {
+        bool active{};
+        protocol::PacketType type{};
+        std::uint16_t source_node{};
+        UserHash recipient_hash{};
+        UserHash user_hash{};
+        std::array<std::uint8_t, 32> public_key{};
+        std::array<std::uint8_t, 16> nonce{};
+        std::array<char, kDiscoveryMaxLabelBytes + 1> label{};
+        std::int16_t rssi_dbm_x10{};
+        std::uint32_t received_ms{};
+    };
+
+    struct DiscoveryOutbound {
+        std::array<std::uint8_t, protocol::kMaxPacketSize> bytes{};
+        std::size_t length{};
+        protocol::PacketType type{};
+        MessageId message_id{};
+        std::uint8_t remaining{};
+        std::uint32_t next_attempt_ms{};
+    };
+
+    void expire_discovery(std::uint32_t now_ms);
+    bool queue_discovery_outbound(
+        const std::uint8_t* packet,
+        std::size_t length,
+        protocol::PacketType type,
+        const MessageId& message_id,
+        std::uint8_t repeats,
+        std::uint32_t now_ms);
+    bool remove_discovery_outbound(std::size_t index);
+
     const RegisteredClient* find_client(const SessionToken& token) const;
     bool persist();
     bool encode_snapshot(std::size_t& length);
@@ -161,6 +263,11 @@ class LocalApiState {
     std::size_t outbound_count_{};
     std::array<InboxPacket, kPersistentInboundCapacity> inbox_{};
     std::size_t inbox_count_{};
+    bool discovery_enabled_{};
+    std::uint32_t discovery_until_ms_{};
+    std::array<DiscoveryEntry, kDiscoveryCapacity> discovery_{};
+    std::array<DiscoveryOutbound, kDiscoveryOutboundCapacity> discovery_outbound_{};
+    std::size_t discovery_outbound_count_{};
     std::array<std::uint8_t, kMaximumSnapshotSize> snapshot_buffer_{};
 };
 

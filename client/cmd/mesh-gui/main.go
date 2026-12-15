@@ -81,6 +81,7 @@ func main() {
 	)
 	view.StartAutomaticSync()
 	defer view.StopAutomaticSync()
+	defer view.StopNearby()
 	window.ShowAndRun()
 }
 

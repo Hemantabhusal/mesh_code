@@ -34,7 +34,7 @@ func (s *Service) ImportContact(imagePath, displayName string) (Contact, error) 
 	if err != nil {
 		return Contact{}, err
 	}
-	return s.saveImportedContact(card, validatedName)
+	return s.AddContactCard(card, validatedName)
 }
 
 func (s *Service) ImportContactFromReader(reader io.Reader, displayName string) (Contact, error) {
@@ -47,7 +47,7 @@ func (s *Service) ImportContactFromReader(reader io.Reader, displayName string) 
 	if err != nil {
 		return Contact{}, err
 	}
-	return s.saveImportedContact(card, validatedName)
+	return s.AddContactCard(card, validatedName)
 }
 
 func validateContactDisplayName(displayName string) (string, error) {
@@ -61,7 +61,17 @@ func validateContactDisplayName(displayName string) (string, error) {
 	return displayName, nil
 }
 
-func (s *Service) saveImportedContact(card contact.Card, displayName string) (Contact, error) {
+// AddContactCard stores an already-decoded contact card under a local alias.
+// QR import and nearby pairing share this path so both apply identical
+// validation, duplicate handling, and name rules.
+func (s *Service) AddContactCard(card contact.Card, displayName string) (Contact, error) {
+	displayName, err := validateContactDisplayName(displayName)
+	if err != nil {
+		return Contact{}, err
+	}
+	if _, err := card.Marshal(); err != nil {
+		return Contact{}, err
+	}
 	if err := s.contacts.Save(card); err != nil {
 		return Contact{}, err
 	}
@@ -88,6 +98,23 @@ func (s *Service) Contacts() ([]Contact, error) {
 		return contacts[left].Name < contacts[right].Name
 	})
 	return contacts, nil
+}
+
+// DeleteMessages removes the local conversation with one peer (both
+// directions) while keeping the contact itself.
+func (s *Service) DeleteMessages(peerHash string) (int64, error) {
+	return s.history.DeleteMessages(peerHash)
+}
+
+// DeleteContact removes a peer entirely from this device: the stored public
+// card, the local alias, and every local message with them. The peer's own
+// profile and device are unaffected.
+func (s *Service) DeleteContact(peerHash string) error {
+	if _, err := s.history.DeleteContact(peerHash); err != nil {
+		return err
+	}
+	_, err := s.contacts.Delete(peerHash)
+	return err
 }
 
 func (s *Service) Messages(peerHash string) ([]history.Message, error) {

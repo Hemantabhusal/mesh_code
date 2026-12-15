@@ -33,6 +33,17 @@ protocol/    Language-independent packet specification
   survive restart, retry automatically, and use non-destructive client pulls.
 - Node-level custody acknowledgements plus HPKE-authenticated client delivery
   acknowledgements; only the latter can produce the visible `delivered` state.
+- Opt-in **Nearby** pairing over Wi-Fi: both laptops join any shared Wi-Fi
+  LAN (phone hotspot, one laptop's hotspot, a router, or temporarily the same
+  MeshNode AP) and discover each other with mDNS; public contact cards move
+  over a short local TCP handshake with zero LoRa traffic, each user accepts
+  and compares a 6-digit verification code, and both sides save the contact.
+  Holding a conversation name in the GUI offers **Delete messages** (both
+  directions, this device only) and **Delete user** (contact + local history).
+  The composer shows a live byte counter (Send is disabled over the 100-byte
+  LoRa limit), background sync preserves your scroll position while reading
+  older messages, and node failures are shown as short actionable guidance
+  instead of raw HTTP/timeout errors.
 
 Phase 2 passed its physical acceptance run on logical Nodes A and Z: 20 direct
 A-to-Z messages and one reverse message were received and decrypted, the
@@ -237,6 +248,11 @@ POST /v1/pull/ack
 GET  /v1/outbox
 POST /v1/outbox/ack
 POST /v1/delivery/confirm
+POST /v1/discovery/enable
+POST /v1/discovery/disable
+GET  /v1/discovery
+POST /v1/discovery/announce
+POST /v1/discovery/respond
 ```
 
 `POST /v1/send` reports `accepted_durable` only after the opaque packet is in a
@@ -261,3 +277,38 @@ opt-in physical API check with:
 cd client
 MESH_NODE_INTEGRATION_URL=http://192.168.4.1 go test -count=1 -run TestHardwareLocalAPI -v ./internal/nodeapi
 ```
+
+## Nearby Wi-Fi Pairing (public-key exchange without QR or LoRa)
+
+For key exchange the Heltec nodes are **not needed at all**. The two laptops
+join any shared Wi-Fi LAN — a phone hotspot, one laptop's hotspot, a router,
+or temporarily the same `MeshNode-<id>` AP — and discover each other directly
+with mDNS (`_meshnearby._tcp`); only a truncated identity hint is advertised,
+and the full public cards move over a short TCP handshake. Chat **messaging**
+still uses each laptop's own MeshNode AP and LoRa afterwards; user identities
+live in the laptop profiles and do not change when switching networks.
+
+To test it:
+
+1. Put both laptops on the same Wi-Fi/hotspot (no internet needed). Some
+   institutional Wi-Fi blocks peer-to-peer traffic; a phone/laptop hotspot
+   avoids that.
+2. Launch the GUI on both laptops (separate profiles) and click **Nearby**
+   on both. A search dialog lists nearby Mesh users within a few seconds.
+3. One user clicks **Send request**; the other clicks **Accept**. Both
+   screens show the same 6-digit verification code — compare it out loud,
+   then both click **Confirm & Save** and set a local name for the contact.
+4. Pairing turns itself off after 2 minutes or as soon as a contact is saved.
+   Reconnect each laptop to its own `MeshNode-<id>` AP to exchange LoRa
+   messages as before.
+
+**Holding a conversation name** in the left panel (long-press on touch
+screens, right-click on desktop) opens two local actions: **Delete messages**
+removes both sent and received messages with that user from this device only,
+and **Delete user** additionally removes the contact card and local alias.
+Neither can delete data on the other person's device or packets still held
+by a node.
+
+Note: the firmware also implements an optional LoRa node-to-node pairing
+transport (`CONTACT_ANNOUNCE`/`CONTACT_ACCEPT`, `/v1/discovery*`), but the
+GUI’s Nearby button uses Wi-Fi and generates no LoRa pairing traffic.

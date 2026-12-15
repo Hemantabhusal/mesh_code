@@ -23,18 +23,23 @@ var (
 type PacketType uint8
 
 const (
-	PacketTypeData         PacketType = 0x01
-	PacketTypeHello        PacketType = 0x02
-	PacketTypeRouteRequest PacketType = 0x03
-	PacketTypeRouteReply   PacketType = 0x04
-	PacketTypeHopAck       PacketType = 0x05
-	PacketTypeDeliveryAck  PacketType = 0x06
-	PacketTypeNack         PacketType = 0x07
-	PacketTypeCustodyAck   PacketType = 0x08
+	PacketTypeData            PacketType = 0x01
+	PacketTypeHello           PacketType = 0x02
+	PacketTypeRouteRequest    PacketType = 0x03
+	PacketTypeRouteReply      PacketType = 0x04
+	PacketTypeHopAck          PacketType = 0x05
+	PacketTypeDeliveryAck     PacketType = 0x06
+	PacketTypeNack            PacketType = 0x07
+	PacketTypeCustodyAck      PacketType = 0x08
+	PacketTypeContactAnnounce PacketType = 0x09
+	PacketTypeContactAccept   PacketType = 0x0a
+
+	// BroadcastNodeID is used only by ephemeral contact-announce packets.
+	BroadcastNodeID uint16 = 0xffff
 )
 
 func (t PacketType) valid() bool {
-	return t >= PacketTypeData && t <= PacketTypeCustodyAck
+	return t >= PacketTypeData && t <= PacketTypeContactAccept
 }
 
 type Flags uint8

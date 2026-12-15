@@ -84,6 +84,37 @@ void handle_received_packet() {
     std::array<char, 33> message_id{};
     format_message_id(header.message_id, message_id);
 
+    if (header.type == mesh::protocol::PacketType::ContactAnnounce ||
+        header.type == mesh::protocol::PacketType::ContactAccept) {
+        const auto result = local_api.accept_discovery(
+            packet.data(), received.length,
+            static_cast<std::int16_t>(received.rssi * 10.0F));
+        const char* status = "invalid";
+        switch (result) {
+        case mesh::local_api::DiscoveryAcceptResult::Accepted:
+            status = "accepted";
+            break;
+        case mesh::local_api::DiscoveryAcceptResult::Duplicate:
+            status = "duplicate";
+            break;
+        case mesh::local_api::DiscoveryAcceptResult::NotListening:
+            status = "not_listening";
+            break;
+        case mesh::local_api::DiscoveryAcceptResult::InvalidPacket:
+            status = "invalid";
+            break;
+        case mesh::local_api::DiscoveryAcceptResult::QueueFull:
+            status = "queue_full";
+            break;
+        }
+        Serial.printf(
+            "DISCOVERY_RX type=%u message=%s source=%u status=%s rssi=%.1fdBm\n",
+            static_cast<unsigned>(header.type), message_id.data(),
+            header.source_node, status, received.rssi);
+        start_receiving();
+        return;
+    }
+
     if (header.type == mesh::protocol::PacketType::CustodyAcknowledgement) {
         const auto result = local_api.accept_custody_ack(
             packet.data(), received.length);
@@ -241,6 +272,47 @@ void handle_local_packet() {
     }
 }
 
+// Discovery packets are ephemeral and strictly lower priority than durable
+// DATA/DELIVERY_ACK traffic: this runs only when no outbound data packet is
+// due, so a pairing burst can never delay a queued message transmission.
+void handle_discovery_packet() {
+    std::array<std::uint8_t, mesh::protocol::kMaxPacketSize> packet{};
+    std::size_t length = 0;
+    const auto now_ms = millis();
+    if (!local_api.next_discovery_outbound(
+            now_ms, packet.data(), packet.size(), length)) {
+        return;
+    }
+
+    mesh::protocol::Header header{};
+    std::uint16_t payload_length = 0;
+    if (!mesh::protocol::decode_header(packet.data(), length, header, payload_length) ||
+        mesh::protocol::kHeaderSize + payload_length != length) {
+        return;
+    }
+
+    bool transmitted = false;
+    if (!channel_is_available()) {
+        Serial.printf(
+            "DISCOVERY_TX_RETRY type=%u destination=%u reason=channel_unavailable\n",
+            static_cast<unsigned>(header.type), header.destination_node);
+        start_receiving();
+    } else {
+        const auto radio_state = radio_transport.transmit(packet.data(), length);
+        transmitted = radio_state == RADIOLIB_ERR_NONE;
+        Serial.printf(
+            "DISCOVERY_TX type=%u destination=%u length=%u transmitted=%s\n",
+            static_cast<unsigned>(header.type), header.destination_node,
+            static_cast<unsigned>(length), transmitted ? "true" : "false");
+        start_receiving();
+    }
+
+    const auto jitter_ms = static_cast<std::uint32_t>(random(
+        0, static_cast<long>(mesh::config::kRetryJitterMaximumMs + 1)));
+    local_api.record_discovery_attempt(
+        header.type, header.message_id, now_ms, transmitted, jitter_ms);
+}
+
 }  // namespace
 
 void setup() {
@@ -272,6 +344,10 @@ void setup() {
 void loop() {
     local_api.poll();
     handle_received_packet();
-    handle_local_packet();
+    if (local_api.has_due_outbound(millis())) {
+        handle_local_packet();
+    } else {
+        handle_discovery_packet();
+    }
     delay(1);
 }

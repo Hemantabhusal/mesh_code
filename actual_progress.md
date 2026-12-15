@@ -20,6 +20,7 @@
 | 2. Identity, E2EE and direct messaging | Complete | Twenty A-to-Z decryptions, one reverse message, recipient isolation, size rejection, metadata-only logs and RAM-loss-on-reset passed physically. |
 | 3. Mailbox, ACK and offline queue | Complete | A/Z hardware proved durable offline delivery, destination and sender restart recovery, bounded expiry, authenticated final delivery and terminal cleanup. |
 | 4. Multiple users per node | Complete | Two independent Linux profiles shared Node Z while a Windows profile used Node A; bidirectional recipient isolation passed physically. |
+| Nearby Wi-Fi pairing | Implemented, hardware acceptance pending | GUI Nearby now uses mDNS + TCP over any shared Wi-Fi/LAN with zero LoRa pairing traffic; loopback handshake and delete-flow tests pass. LoRa node pairing transport remains implemented in firmware but is no longer used by the GUI. Physical two-laptop hotspot test still to run. |
 | 5. One-hop relay | Algorithm foundation | ETX candidate selection passes host tests; hardware forwarding is not implemented. |
 | 6. Route repair | Algorithm foundation | Candidate selection exists; failure detection and hardware recovery are not integrated. |
 | 7. Evaluation and demo hardening | Not started | Phase 0 measurements exist, but formal scenario evaluation has not started. |
@@ -197,6 +198,43 @@ running users can be distinguished.
 proves two users can share one node under low traffic. It does not claim a
 simultaneous two-users-on-each-node run, which is unnecessary for the stated
 exit condition.
+
+## Nearby Wi-Fi Pairing Summary
+
+**Objective:** Exchange public X25519 contact cards between nearby laptop
+users without QR images and without using LoRa airtime for pairing.
+
+**Implemented boundary:** The GUI **Nearby** button now starts a laptop-local
+Wi-Fi session: mDNS/DNS-SD advertises `_meshnearby._tcp` with only a truncated
+identity hint, browsing lists peers on the same Wi-Fi LAN (phone/laptop
+hotspot, router, or temporarily the same MeshNode AP), and full validated
+cards plus session nonces move over a short TCP handshake. The receiving user
+must explicitly accept; both sides then compare the same 6-digit code derived
+from both public keys and nonces and save through the shared
+`AddContactCard` path. No MeshNode connection is required for exchange, and
+identities (profile keys) are unchanged by switching networks afterwards;
+messaging continues over each user's own node/LoRa link. The earlier LoRa
+node pairing packets (`CONTACT_ANNOUNCE`/`CONTACT_ACCEPT`) and firmware
+`/v1/discovery*` endpoints remain implemented but are dormant: the GUI no
+longer transmits pairing traffic over LoRa. **Add Contact** (QR file import)
+was removed from the GUI; My QR display remains.
+
+**GUI conversation actions:** Holding (long-press / right-click) a
+conversation name opens **Delete messages** (both directions, local device
+only) and **Delete user** (contact card + local alias + all local messages),
+each behind a confirmation dialog. Deletion cannot affect the other user's
+device or packets still held by nodes.
+
+**Evidence (host/build):** Go tests cover the loopback Wi-Fi handshake
+(accept and reject), card/SAS validation, `AddContactCard`, local
+message/user deletion, hold-button secondary-tap reporting, and Nearby
+start/stop state. Portable C++ tests still cover the dormant firmware
+discovery state. `make verify` results recorded at commit time.
+
+**Physical acceptance (pending, user test):** Put both laptops on one
+hotspot/Wi-Fi, enable Nearby on both, send/accept, compare codes, save, then
+reconnect each laptop to its own `MeshNode-<id>` AP and exchange a normal
+encrypted LoRa message.
 
 ## Entry Template
 

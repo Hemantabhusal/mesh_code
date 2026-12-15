@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/chat"
@@ -238,7 +239,7 @@ func TestWindowRequiresDirectConfigurationBeforeSending(t *testing.T) {
 	if len(messages) != 0 {
 		t.Fatalf("messages = %#v, want none without direct configuration", messages)
 	}
-	if view.status.Text != "Direct peer node is not configured." {
+	if view.status.Text != "No peer node set. Relaunch with MESH_DIRECT_PEER_NODE_ID set to the other node's ID (1 or 4)." {
 		t.Fatalf("status = %q", view.status.Text)
 	}
 	if view.composer.Text != "Meet at the main gate" {
@@ -302,8 +303,16 @@ func TestWindowSendsDirectMessageAsynchronously(t *testing.T) {
 		direct.sendBody != "encrypted hello" {
 		t.Fatalf("direct send = node %d, peer %#v, body %q", direct.sendSource, direct.sendPeer, direct.sendBody)
 	}
-	if view.composer.Text != "" || view.sendButton.Disabled() {
-		t.Fatal("successful send did not restore the composer")
+	if view.composer.Text != "" {
+		t.Fatal("successful send did not clear the composer")
+	}
+	// Empty composer keeps Send disabled; focus returns to the composer so
+	// the next message can be typed immediately.
+	if !view.sendButton.Disabled() {
+		t.Fatal("send button should be disabled for an empty composer")
+	}
+	if view.window.Canvas().Focused() != fyne.Focusable(view.composer) {
+		t.Fatal("composer did not regain focus after send")
 	}
 	_ = service
 }
@@ -322,7 +331,7 @@ func TestWindowReportsFailedDirectSend(t *testing.T) {
 
 	view.sendCurrent()
 	waitForGUI(t, func() bool { return strings.Contains(view.status.Text, "node unavailable") })
-	if view.status.Text != "Send failed: node unavailable" {
+	if view.status.Text != "Send failed. node unavailable" {
 		t.Fatalf("status = %q, want send failure and error", view.status.Text)
 	}
 }
@@ -517,6 +526,138 @@ func TestWindowAutomaticSyncBacksOffAfterFailure(t *testing.T) {
 	case <-direct.syncStarted:
 		t.Fatal("automatic sync retried immediately after failure")
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestNearbyStartsWiFiSearchWithoutNodeConnection(t *testing.T) {
+	directory := t.TempDir()
+	historyStore, err := history.Open(directory)
+	if err != nil {
+		t.Fatalf("history.Open() error = %v", err)
+	}
+	defer historyStore.Close()
+	identity, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity() error = %v", err)
+	}
+	application := test.NewApp()
+	defer application.Quit()
+	view, err := NewWindow(
+		application.NewWindow("Mesh"), identity,
+		chat.NewService(contact.NewStore(directory), historyStore),
+		directory, nil, "", nil)
+	if err != nil {
+		t.Fatalf("NewWindow() error = %v", err)
+	}
+	if view.nearbyButton == nil || view.nearbyButton.Text != "Nearby" {
+		t.Fatalf("nearby button = %#v, want Nearby toggle", view.nearbyButton)
+	}
+	// Wi-Fi Nearby must not require a MeshNode connection: the laptops only
+	// need a shared Wi-Fi LAN. In environments without any multicast-capable
+	// interface the toggle reports a failure instead of activating.
+	view.toggleNearby()
+	if view.nearbyActive {
+		if view.nearbyButton.Text != "Stop Nearby" {
+			t.Fatalf("nearby button = %q, want Stop Nearby while active", view.nearbyButton.Text)
+		}
+		view.StopNearby()
+		if view.nearbyActive || view.nearbyButton.Text != "Nearby" {
+			t.Fatal("StopNearby did not reset nearby state")
+		}
+	} else if !strings.Contains(view.status.Text, "Nearby Wi-Fi failed") {
+		t.Fatalf("status = %q, want an active search or a Wi-Fi failure message", view.status.Text)
+	}
+}
+
+func TestContactHoldButtonReportsSecondaryTapPosition(t *testing.T) {
+	var tapped bool
+	var longPosition fyne.Position
+	button := newContactHoldButton("Sachin", theme.AccountIcon(), func() {
+		tapped = true
+	}, func(position fyne.Position) {
+		longPosition = position
+	})
+	var _ fyne.SecondaryTappable = button
+	button.TappedSecondary(&fyne.PointEvent{AbsolutePosition: fyne.NewPos(12, 34)})
+	if longPosition.X != 12 || longPosition.Y != 34 {
+		t.Fatalf("long-press position = %#v, want (12, 34)", longPosition)
+	}
+	if tapped {
+		t.Fatal("secondary tap also fired the normal tap action")
+	}
+}
+
+func TestComposerByteCounterBlocksOverLimit(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+	direct := &fakeDirectMessenger{sendStarted: make(chan struct{}, 1)}
+	view.direct = direct
+	view.connectedNodeID = 1
+	view.selectContact(0)
+
+	view.composer.SetText("hello")
+	if view.composerCounter.Text != "5/100 bytes" {
+		t.Fatalf("counter = %q, want 5/100 bytes", view.composerCounter.Text)
+	}
+	if view.sendButton.Disabled() {
+		t.Fatal("send button disabled for a valid message")
+	}
+
+	view.composer.SetText(strings.Repeat("a", 101))
+	// SetText may not fire OnChanged in test widgets; the counter/Guard must
+	// still be correct after the explicit refresh sendCurrent performs.
+	view.refreshComposerState()
+	if view.composerCounter.Text != "101/100 bytes" {
+		t.Fatalf("counter = %q, want 101/100 bytes", view.composerCounter.Text)
+	}
+	if !view.sendButton.Disabled() {
+		t.Fatal("send button enabled for an over-limit message")
+	}
+	view.sendCurrent()
+	if !strings.Contains(view.status.Text, "101 bytes") ||
+		!strings.Contains(view.status.Text, "LoRa limit is 100 bytes") {
+		t.Fatalf("status = %q, want a byte-limit explanation", view.status.Text)
+	}
+	select {
+	case <-direct.sendStarted:
+		t.Fatal("over-limit message was submitted to the direct messenger")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if view.composer.Text != strings.Repeat("a", 101) {
+		t.Fatal("over-limit send did not preserve the composer text")
+	}
+}
+
+func TestFriendlyNodeErrorHidesTechnicalDetails(t *testing.T) {
+	raw := errors.New(`contact node: Get "http://192.168.4.1/v1/status": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`)
+	friendly := friendlyNodeError(raw)
+	if strings.Contains(friendly, "192.168") || strings.Contains(friendly, "context") ||
+		strings.Contains(friendly, "http") {
+		t.Fatalf("friendly error leaks technical details: %q", friendly)
+	}
+	if !strings.Contains(friendly, "MeshNode Wi-Fi") {
+		t.Fatalf("friendly error = %q, want actionable Wi-Fi guidance", friendly)
+	}
+	if got := friendlyNodeError(errors.New("dial tcp 192.168.4.1:80: connect: connection refused")); !strings.Contains(got, "No node answered") {
+		t.Fatalf("connection-refused mapping = %q", got)
+	}
+	if got := friendlyNodeError(errors.New("node returned HTTP 503: registry_full")); !strings.Contains(got, "full") {
+		t.Fatalf("registry-full mapping = %q", got)
+	}
+	if got := friendlyNodeError(errors.New("message exceeds 100 bytes")); got != "message exceeds 100 bytes" {
+		t.Fatalf("short local errors should pass through, got %q", got)
+	}
+}
+
+func TestConversationNearBottomThreshold(t *testing.T) {
+	if !conversationNearBottom(0, 300, 500) {
+		t.Fatal("content shorter than viewport should count as near bottom")
+	}
+	if !conversationNearBottom(920, 2000, 1000) {
+		t.Fatal("within 80px of the bottom should stick")
+	}
+	if conversationNearBottom(500, 2000, 1000) {
+		t.Fatal("reading older messages should not be treated as near bottom")
 	}
 }
 
@@ -769,6 +910,26 @@ func TestWindowApplyNodeSettingsPersistsPreferencesAndReconnects(t *testing.T) {
 		t.Fatalf("saved peer preference = %d", view.application.Preferences().Int(PeerNodeIDPreferenceKey))
 	}
 	waitForGUI(t, func() bool { return view.connectedNodeID == 1 && !view.syncInProgress })
+}
+
+func TestAutomaticSyncErrorDoesNotOverwriteStatusWhileNearbyActive(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+
+	node := &fakeNodeConnector{statusError: errors.New("node unavailable")}
+	view.node = node
+	view.nearbyActive = true
+	view.status.SetText("Request sent to Peer. Waiting for them to accept…")
+
+	view.startNodeConnection(false)
+	waitForGUI(t, func() bool {
+		calls, _ := node.callSnapshot()
+		return calls == 1 && !view.nodeConnectionInProgress
+	})
+
+	if view.status.Text != "Request sent to Peer. Waiting for them to accept…" {
+		t.Fatalf("status = %q, want Nearby status preserved while Nearby is active", view.status.Text)
+	}
 }
 
 func findRoundedRectangle(object fyne.CanvasObject) *canvas.Rectangle {

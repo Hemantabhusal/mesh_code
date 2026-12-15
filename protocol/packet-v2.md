@@ -31,6 +31,8 @@ Packet type values are shared by the Go and firmware implementations:
 | `0x06` | Delivery acknowledgement |
 | `0x07` | Negative acknowledgement |
 | `0x08` | Custody acknowledgement |
+| `0x09` | Contact announce (nearby pairing) |
+| `0x0a` | Contact accept (nearby pairing) |
 
 ## Routing Boundary
 
@@ -64,6 +66,38 @@ message ID (16). The ACK reuses that message ID and reverses the DATA packet's
 node IDs and user hashes. The sender client accepts final delivery only after
 HPKE authentication, envelope validation, and matching the message to its local
 outgoing history.
+
+## Nearby Pairing Packets
+
+These packets are implemented in firmware for an optional node-assisted
+pairing variant; the current GUI Nearby button instead uses Wi-Fi mDNS/TCP
+between the laptops and does not transmit them. When used, `CONTACT_ANNOUNCE`
+(`0x09`) and `CONTACT_ACCEPT` (`0x0a`) exchange the same public contact card
+that a QR code carries, over LoRa, while both users have explicitly enabled a
+short pairing window on their local nodes. They are
+ephemeral: nodes hold them only in RAM, never in the durable LittleFS queues,
+and they use TTL 1 with no relaying. Announce packets use the broadcast node
+ID `0xffff` for destination and next hop and a zero recipient hash; accept
+packets are unicast from the accepting user's node to the announcer's node.
+
+The payload is a compact binary card (not QR JSON):
+
+| Size | Field |
+|---:|---|
+| 1 byte | Payload version (`0x01`) |
+| 1 byte | Label length (0–16) |
+| Variable | Printable-ASCII display label (an unverified hint) |
+| 32 bytes | X25519 public key |
+| 8 bytes | User hash: `SHA256(public_key)[:8]` |
+| 16 bytes | Pairing-session nonce |
+
+The user hash must match the public key and the header sender hash. There is
+no HPKE protection: the public key is public, the recipient key is not yet
+known, and authenticity is established by both users comparing a 6-digit code
+derived from both public keys and both session nonces before either client
+saves the contact. A node repeats an announce at most three times and an
+accept at most twice, only inside the pairing window, after CAD/backoff, and
+only when no durable DATA packet is due for transmission.
 
 `CUSTODY_ACK` (`0x08`) is a header-only node transport packet with no payload.
 It reverses the stored DATA or DELIVERY_ACK endpoints and repeats the message

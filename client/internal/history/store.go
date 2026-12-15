@@ -309,6 +309,55 @@ func (s *Store) AddIncoming(
 	return message, true, nil
 }
 
+// DeleteMessages removes every locally stored message with one peer, both
+// incoming and outgoing. It cannot affect the other user's device or any
+// packet still held by a node. Returns the number of rows removed.
+func (s *Store) DeleteMessages(peerHash string) (int64, error) {
+	if err := validateUserHash(peerHash); err != nil {
+		return 0, err
+	}
+	result, err := s.database.Exec(
+		`DELETE FROM messages WHERE peer_hash = ?`, strings.ToLower(peerHash))
+	if err != nil {
+		return 0, fmt.Errorf("delete conversation messages: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("read deleted message count: %w", err)
+	}
+	return removed, nil
+}
+
+// DeleteContact removes a peer's local name and all locally stored messages
+// with them in one transaction. Returns the number of messages removed.
+func (s *Store) DeleteContact(peerHash string) (int64, error) {
+	if err := validateUserHash(peerHash); err != nil {
+		return 0, err
+	}
+	peerHash = strings.ToLower(peerHash)
+	tx, err := s.database.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("begin contact deletion: %w", err)
+	}
+	defer tx.Rollback()
+
+	result, err := tx.Exec(`DELETE FROM messages WHERE peer_hash = ?`, peerHash)
+	if err != nil {
+		return 0, fmt.Errorf("delete contact messages: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("read deleted message count: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM contact_names WHERE user_hash = ?`, peerHash); err != nil {
+		return 0, fmt.Errorf("delete contact name: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit contact deletion: %w", err)
+	}
+	return removed, nil
+}
+
 func (s *Store) Messages(peerHash string) ([]Message, error) {
 	if err := validateUserHash(peerHash); err != nil {
 		return nil, err
