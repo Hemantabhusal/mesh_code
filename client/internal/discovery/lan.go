@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"strings"
 	"sync"
@@ -201,19 +202,30 @@ func registerLANService(instance, shortID string, port int, text []string) (*zer
 }
 
 func lanHostIPs() []string {
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
 	var preferred, otherV4, v6 []string
 	seen := make(map[string]bool)
-	add := func(list *[]string, ip net.IP) {
+	addIP := func(ip net.IP) {
+		if ip == nil || ip.IsLoopback() {
+			return
+		}
 		value := ip.String()
-		if !seen[value] {
-			seen[value] = true
-			*list = append(*list, value)
+		if seen[value] {
+			return
+		}
+		seen[value] = true
+		if ip4 := ip.To4(); ip4 != nil {
+			if ip4.IsPrivate() {
+				preferred = append(preferred, value)
+			} else {
+				otherV4 = append(otherV4, value)
+			}
+		} else {
+			v6 = append(v6, value)
 		}
 	}
+	total := func() int { return len(preferred) + len(otherV4) + len(v6) }
+
+	interfaces, interfacesErr := net.Interfaces()
 	for _, iface := range interfaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
@@ -223,26 +235,37 @@ func lanHostIPs() []string {
 			continue
 		}
 		for _, address := range addresses {
-			ipNet, ok := address.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip := ipNet.IP
-			if ip.IsLoopback() {
-				continue
-			}
-			if ip4 := ip.To4(); ip4 != nil {
-				if ip4.IsPrivate() {
-					add(&preferred, ip4)
-				} else {
-					add(&otherV4, ip4)
-				}
-			} else {
-				add(&v6, ip)
+			if ipNet, ok := address.(*net.IPNet); ok {
+				addIP(ipNet.IP)
 			}
 		}
 	}
-	return append(append(preferred, otherV4...), v6...)
+	if total() == 0 {
+		// Some Android builds restrict per-interface enumeration in apps;
+		// the global address list uses a different netlink path.
+		if addresses, err := net.InterfaceAddrs(); err == nil {
+			for _, address := range addresses {
+				if ipNet, ok := address.(*net.IPNet); ok {
+					addIP(ipNet.IP)
+				}
+			}
+		}
+	}
+	if total() == 0 {
+		// Last resort: a UDP "connect" sends no packets but makes the stack
+		// pick the preferred source address for the default route.
+		if conn, err := net.Dial("udp", "8.8.8.8:80"); err == nil {
+			if udpAddr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+				addIP(udpAddr.IP)
+			}
+			conn.Close()
+		}
+	}
+	result := append(append(preferred, otherV4...), v6...)
+	if len(result) == 0 {
+		log.Printf("lanHostIPs: no addresses (interfaces err=%v count=%d)", interfacesErr, len(interfaces))
+	}
+	return result
 }
 
 func randomHex(byteCount int) (string, error) {
