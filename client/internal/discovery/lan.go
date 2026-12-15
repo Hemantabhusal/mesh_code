@@ -195,10 +195,20 @@ func StartLAN(ctx context.Context, identity *security.Identity, label string, no
 // ("Could not determine host IP addresses") even with Wi-Fi connected.
 func registerLANService(instance, shortID string, port int, text []string) (*zeroconf.Server, error) {
 	ips := lanHostIPs()
+	ifaces := lanMulticastInterfaces()
+	log.Printf("registerLANService: ips=%v ifaces=%v", ips, ifaceNames(ifaces))
 	if len(ips) == 0 {
 		return nil, fmt.Errorf("no usable local IP address (enable Wi-Fi and reconnect)")
 	}
-	return zeroconf.RegisterProxy(instance, LANServiceType, LANDomain, port, "mesh-"+shortID, ips, text, lanMulticastInterfaces())
+	return zeroconf.RegisterProxy(instance, LANServiceType, LANDomain, port, "mesh-"+shortID, ips, text, ifaces)
+}
+
+func ifaceNames(interfaces []net.Interface) []string {
+	names := make([]string, 0, len(interfaces))
+	for _, iface := range interfaces {
+		names = append(names, fmt.Sprintf("%d:%s flags=%v", iface.Index, iface.Name, iface.Flags))
+	}
+	return names
 }
 
 // lanMulticastInterfaces returns up interfaces carrying a non-loopback
