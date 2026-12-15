@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -62,7 +63,7 @@ func (w *Window) toggleNearby() {
 				return
 			}
 			if err != nil {
-				w.stopNearbyFromUI("Nearby Wi-Fi failed: " + err.Error() + ". Join the same Wi-Fi or hotspot as the other user, then try again.")
+				w.failNearbyStart(err)
 				return
 			}
 			w.nearbySession = session
@@ -124,6 +125,55 @@ func (w *Window) stopNearbyFromUI(message string) {
 	w.status.SetText(message)
 }
 
+// failNearbyStart keeps the Nearby dialog open with a plain reason when the
+// Wi-Fi session cannot start (e.g. Android multicast restrictions), instead
+// of the dialog vanishing instantly and leaving only a status line behind.
+func (w *Window) failNearbyStart(err error) {
+	if !w.nearbyActive {
+		return
+	}
+	w.nearbyGeneration++
+	cancel := w.nearbyCancel
+	w.nearbyCancel = nil
+	w.nearbyActive = false
+	if cancel != nil {
+		cancel()
+	}
+	if w.nearbySession != nil {
+		w.nearbySession.Close()
+		w.nearbySession = nil
+	}
+	if w.nearbyButton != nil {
+		w.nearbyButton.SetText("Nearby")
+	}
+	if w.nearbyProgress != nil {
+		w.nearbyProgress.Stop()
+	}
+	if w.nearbyStopButton != nil {
+		w.nearbyStopButton.SetText("Close")
+	}
+	message := friendlyNearbyStartError(err)
+	if w.nearbyPeerStatus != nil {
+		w.nearbyPeerStatus.SetText(message)
+	}
+	w.status.SetText(message)
+}
+
+func friendlyNearbyStartError(err error) string {
+	if err == nil {
+		return "Nearby couldn't start. Check Wi-Fi is on and both devices share the same hotspot, then try again."
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "permission") ||
+		strings.Contains(lower, "multicast") ||
+		strings.Contains(lower, "no suitable") ||
+		strings.Contains(lower, "bind") ||
+		strings.Contains(lower, "listen") {
+		return "Wi-Fi discovery couldn't start on this device. Make sure Wi-Fi is on, both devices share the same hotspot, then tap Nearby again."
+	}
+	return "Nearby couldn't start. Check Wi-Fi is on and both devices share the same hotspot, then tap Nearby again."
+}
+
 func (w *Window) showNearbyDialog() {
 	// Keep this surface minimal: a status line, the peer list, and Stop.
 	// Users already understand Nearby; no instructions/manual text here.
@@ -133,8 +183,13 @@ func (w *Window) showNearbyDialog() {
 	listScroll := container.NewVScroll(w.nearbyPeerList)
 	listScroll.SetMinSize(fyne.NewSize(430, 260))
 	stopButton := widget.NewButtonWithIcon("Stop Nearby", theme.CancelIcon(), func() {
-		w.stopNearbyFromUI("Nearby Wi-Fi pairing stopped.")
+		if w.nearbyActive {
+			w.stopNearbyFromUI("Nearby Wi-Fi pairing stopped.")
+		} else if w.nearbyDialog != nil {
+			w.nearbyDialog.Hide()
+		}
 	})
+	w.nearbyStopButton = stopButton
 	content := container.NewPadded(container.NewVBox(
 		w.nearbyPeerStatus,
 		w.nearbyProgress,

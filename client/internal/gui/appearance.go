@@ -35,7 +35,7 @@ func premiumColor(name fyne.ThemeColorName, dark bool) (color.Color, bool) {
 			return color.NRGBA{R: 244, G: 246, B: 249, A: 255}, true
 		case theme.ColorNamePlaceHolder:
 			return color.NRGBA{R: 132, G: 148, B: 167, A: 255}, true
-		case theme.ColorNamePrimary:
+		case theme.ColorNamePrimary, theme.ColorNameFocus, theme.ColorNameHyperlink:
 			return color.NRGBA{R: 45, G: 212, B: 191, A: 255}, true
 		case theme.ColorNameSelection:
 			return color.NRGBA{R: 19, G: 78, B: 74, A: 255}, true
@@ -69,7 +69,7 @@ func premiumColor(name fyne.ThemeColorName, dark bool) (color.Color, bool) {
 		return color.NRGBA{R: 16, G: 24, B: 40, A: 255}, true
 	case theme.ColorNamePlaceHolder:
 		return color.NRGBA{R: 102, G: 112, B: 133, A: 255}, true
-	case theme.ColorNamePrimary:
+	case theme.ColorNamePrimary, theme.ColorNameFocus, theme.ColorNameHyperlink:
 		return color.NRGBA{R: 15, G: 118, B: 110, A: 255}, true
 	case theme.ColorNameSelection:
 		return color.NRGBA{R: 217, G: 245, B: 240, A: 255}, true

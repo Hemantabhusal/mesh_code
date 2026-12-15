@@ -661,6 +661,22 @@ func TestConversationNearBottomThreshold(t *testing.T) {
 	}
 }
 
+func TestFriendlyNearbyStartErrorIsPlain(t *testing.T) {
+	for _, raw := range []string{
+		"advertise Wi-Fi pairing: no suitable IPv4 interface",
+		"bind: permission denied",
+		"multicast join failed",
+	} {
+		got := friendlyNearbyStartError(errors.New(raw))
+		if strings.Contains(got, "permission denied") || strings.Contains(got, "multicast") {
+			t.Fatalf("friendly start error leaks technical detail %q: %q", raw, got)
+		}
+		if !strings.Contains(got, "Wi-Fi") {
+			t.Fatalf("friendly start error = %q, want Wi-Fi guidance", got)
+		}
+	}
+}
+
 func TestFormatStateUsesPhase3TransportLabels(t *testing.T) {
 	tests := map[history.State]string{
 		history.StateSubmitting:   "Submitting",

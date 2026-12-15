@@ -93,6 +93,7 @@ type Window struct {
 	nearbyAddressLabel       *widget.Label
 	nearbyFeedback           *widget.Label
 	nearbyProgress           *widget.ProgressBarInfinite
+	nearbyStopButton         *widget.Button
 	nearbyRequestInProgress  bool
 	nearbyRequestInstance    string
 	nearbyGeneration         int
@@ -140,11 +141,12 @@ func newWindowWithDeviceMode(
 	}
 	userHash := identity.UserHash()
 	profileName := filepath.Base(filepath.Clean(profileDirectory))
-	identityStatus := widget.NewLabel(fmt.Sprintf(
-		"%s\nID %x",
-		profileName,
-		userHash[:4],
-	))
+	identityText := fmt.Sprintf("%s\nID %x", profileName, userHash[:4])
+	if profileName == "profile" {
+		// Mobile app-storage directory is literally named "profile"; an ID-only line is cleaner.
+		identityText = fmt.Sprintf("ID %x", userHash[:4])
+	}
+	identityStatus := widget.NewLabel(identityText)
 	window.SetTitle(fmt.Sprintf("Mesh — %s — %x", profileName, userHash))
 
 	view := &Window{
@@ -178,11 +180,16 @@ func newWindowWithDeviceMode(
 	view.composerCounter = widget.NewLabel(fmt.Sprintf("0/%d bytes", history.MaxMessageBytes))
 	view.composerCounter.Importance = widget.LowImportance
 	view.sendButton = widget.NewButtonWithIcon("Send", theme.MailSendIcon(), view.sendCurrent)
+	view.sendButton.Importance = widget.HighImportance
 	view.sendButton.Disable()
 	view.checkButton = widget.NewButtonWithIcon("Sync now", theme.ViewRefreshIcon(), view.checkMessages)
+	if isMobile {
+		view.checkButton.SetText("")
+	}
 	view.checkButton.Disable()
 	view.nearbyPeers = make(map[string]discovery.LANPeer)
 	view.nearbyButton = widget.NewButtonWithIcon("Nearby", theme.SearchIcon(), view.toggleNearby)
+	view.nearbyButton.Importance = widget.HighImportance
 	view.appearanceButton = widget.NewButtonWithIcon("", theme.ColorPaletteIcon(), view.toggleAppearance)
 	view.settingsButton = widget.NewButtonWithIcon("", theme.SettingsIcon(), view.openNodeSettings)
 	view.backButton = widget.NewButtonWithIcon("Back", theme.NavigateBackIcon(), view.showMobileContacts)
@@ -220,8 +227,10 @@ func (w *Window) content() fyne.CanvasObject {
 		tools,
 		widget.NewSeparator(),
 		contactsTitle,
-		holdHint,
 	)
+	if !w.isMobile {
+		headerItems = append(headerItems, holdHint)
+	}
 	leftHeader := container.NewVBox(headerItems...)
 	leftScroll := container.NewVScroll(w.contactList)
 	leftPanel := container.NewBorder(leftHeader, nil, nil, nil, leftScroll)
@@ -649,8 +658,8 @@ func messageBubbleWithMinWidth(message history.Message, minWidth float32) fyne.C
 		backgroundColor = theme.Color(theme.ColorNameSelection)
 	}
 	background := canvas.NewRectangle(backgroundColor)
-	background.CornerRadius = 12
-	background.StrokeColor = theme.Color(theme.ColorNameSeparator)
+	background.CornerRadius = 18
+	background.StrokeColor = backgroundColor
 	background.StrokeWidth = 1
 	background.SetMinSize(fyne.NewSize(minWidth, 0))
 	bubble := container.NewStack(
