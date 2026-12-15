@@ -168,6 +168,8 @@ func newWindowWithDeviceMode(
 		connectionDot:    canvas.NewCircle(color.NRGBA{R: 170, G: 74, B: 74, A: 255}),
 		connectionStatus: widget.NewLabel("Node offline"),
 	}
+	view.identityStatus.Importance = widget.LowImportance
+	view.status.Importance = widget.LowImportance
 	view.conversationView = container.NewVScroll(view.conversation)
 	view.composer.SetPlaceHolder("Message")
 	view.composer.Disable()
@@ -206,10 +208,13 @@ func (w *Window) content() fyne.CanvasObject {
 	showQR := widget.NewButtonWithIcon("My QR", theme.AccountIcon(), w.showOwnQR)
 	tools := container.NewGridWithColumns(2, showQR, w.nearbyButton)
 
-	brand := widget.NewLabelWithStyle("Mesh", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	accentDot := canvas.NewCircle(theme.Color(theme.ColorNamePrimary))
+	accentDot.Resize(fyne.NewSize(9, 9))
+	brand := container.NewHBox(accentDot, widget.NewLabelWithStyle("Mesh", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}))
 	tagline := widget.NewLabel("Offline LoRa messenger")
 	tagline.Importance = widget.LowImportance
-	contactsTitle := widget.NewLabelWithStyle("Conversations", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	contactsTitle := widget.NewLabelWithStyle("CONVERSATIONS", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	contactsTitle.Importance = widget.LowImportance
 	topControls := container.NewHBox(w.settingsButton, w.appearanceButton)
 	holdHint := widget.NewLabel("Hold a name for more options")
 	holdHint.Importance = widget.LowImportance
@@ -649,13 +654,15 @@ func messageBubbleWithMinWidth(message history.Message, minWidth float32) fyne.C
 	body.Wrapping = fyne.TextWrapWord
 	state := widget.NewLabel(formatMessageMeta(message))
 
-	backgroundColor := theme.Color(theme.ColorNameInputBackground)
+	backgroundColor := theme.Color(theme.ColorNameButton)
+	strokeColor := theme.Color(theme.ColorNameSeparator)
 	if message.Direction == history.DirectionOutgoing {
 		backgroundColor = theme.Color(theme.ColorNameSelection)
+		strokeColor = backgroundColor
 	}
 	background := canvas.NewRectangle(backgroundColor)
 	background.CornerRadius = 18
-	background.StrokeColor = backgroundColor
+	background.StrokeColor = strokeColor
 	background.StrokeWidth = 1
 	background.SetMinSize(fyne.NewSize(minWidth, 0))
 	bubble := container.NewStack(

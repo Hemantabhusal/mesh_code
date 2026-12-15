@@ -38,7 +38,7 @@ func premiumColor(name fyne.ThemeColorName, dark bool) (color.Color, bool) {
 		case theme.ColorNamePrimary, theme.ColorNameFocus, theme.ColorNameHyperlink:
 			return color.NRGBA{R: 45, G: 212, B: 191, A: 255}, true
 		case theme.ColorNameSelection:
-			return color.NRGBA{R: 19, G: 78, B: 74, A: 255}, true
+			return color.NRGBA{R: 15, G: 61, B: 58, A: 255}, true
 		case theme.ColorNameButton:
 			return color.NRGBA{R: 21, G: 28, B: 38, A: 255}, true
 		case theme.ColorNameDisabledButton:
@@ -105,6 +105,23 @@ func (t *fixedVariantTheme) Color(
 		return premium
 	}
 	return t.Theme.Color(name, t.variant)
+}
+
+// Size gives the whole app a slightly airier, more deliberate rhythm than
+// the Fyne defaults without touching fonts or widget behaviour.
+func (t *fixedVariantTheme) Size(name fyne.ThemeSizeName) float32 {
+	switch name {
+	case theme.SizeNamePadding:
+		return 6
+	case theme.SizeNameInnerPadding:
+		return 10
+	case theme.SizeNameLineSpacing:
+		return 6
+	case theme.SizeNameSeparatorThickness:
+		return 1
+	default:
+		return t.Theme.Size(name)
+	}
 }
 
 func restoreAppearance(application fyne.App) appearanceMode {

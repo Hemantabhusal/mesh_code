@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"strings"
 	"sync"
@@ -196,19 +195,10 @@ func StartLAN(ctx context.Context, identity *security.Identity, label string, no
 func registerLANService(instance, shortID string, port int, text []string) (*zeroconf.Server, error) {
 	ips := lanHostIPs()
 	ifaces := lanMulticastInterfaces()
-	log.Printf("registerLANService: ips=%v ifaces=%v", ips, ifaceNames(ifaces))
 	if len(ips) == 0 {
 		return nil, fmt.Errorf("no usable local IP address (enable Wi-Fi and reconnect)")
 	}
 	return zeroconf.RegisterProxy(instance, LANServiceType, LANDomain, port, "mesh-"+shortID, ips, text, ifaces)
-}
-
-func ifaceNames(interfaces []net.Interface) []string {
-	names := make([]string, 0, len(interfaces))
-	for _, iface := range interfaces {
-		names = append(names, fmt.Sprintf("%d:%s flags=%v", iface.Index, iface.Name, iface.Flags))
-	}
-	return names
 }
 
 // lanMulticastInterfaces returns up interfaces carrying a non-loopback
@@ -220,7 +210,6 @@ func lanMulticastInterfaces() []net.Interface {
 	if err != nil {
 		// Android enumeration can error inside gomobile apps; fall through
 		// to the default-interface fallback below via the empty result.
-		log.Printf("lanMulticastInterfaces: %v, using default interface", err)
 		return []net.Interface{{Name: "", Flags: net.FlagUp}}
 	}
 	var result []net.Interface
@@ -244,7 +233,6 @@ func lanMulticastInterfaces() []net.Interface {
 		// interfaces even though the UDP probe found the Wi-Fi IP. A zero
 		// Interface (index 0) makes JoinGroup use the kernel's default
 		// multicast interface.
-		log.Printf("lanMulticastInterfaces: none found among %d interfaces, using default interface", len(interfaces))
 		return []net.Interface{{Name: "", Flags: net.FlagUp}}
 	}
 	return result
@@ -274,7 +262,7 @@ func lanHostIPs() []string {
 	}
 	total := func() int { return len(preferred) + len(otherV4) + len(v6) }
 
-	interfaces, interfacesErr := net.Interfaces()
+	interfaces, _ := net.Interfaces()
 	for _, iface := range interfaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
@@ -312,7 +300,6 @@ func lanHostIPs() []string {
 	}
 	result := append(append(preferred, otherV4...), v6...)
 	if len(result) == 0 {
-		log.Printf("lanHostIPs: no addresses (interfaces err=%v count=%d)", interfacesErr, len(interfaces))
 	}
 	return result
 }

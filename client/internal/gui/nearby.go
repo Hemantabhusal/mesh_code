@@ -176,8 +176,8 @@ func (w *Window) showNearbyDialog() {
 	listHeight := float32(260)
 	dialogSize := fyne.NewSize(460, 380)
 	if w.isMobile {
-		listHeight = 180
-		dialogSize = fyne.NewSize(400, 300)
+		listHeight = 150
+		dialogSize = fyne.NewSize(370, 270)
 	}
 	listScroll.SetMinSize(fyne.NewSize(430, listHeight))
 	content := container.NewPadded(container.NewVBox(
