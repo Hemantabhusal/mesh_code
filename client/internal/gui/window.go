@@ -169,7 +169,6 @@ func newWindowWithDeviceMode(
 		connectionStatus: widget.NewLabel("Node offline"),
 	}
 	view.identityStatus.Importance = widget.LowImportance
-	view.status.Importance = widget.LowImportance
 	view.conversationView = container.NewVScroll(view.conversation)
 	view.composer.SetPlaceHolder("Message")
 	view.composer.Disable()

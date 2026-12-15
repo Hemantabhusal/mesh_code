@@ -35,6 +35,11 @@ func premiumColor(name fyne.ThemeColorName, dark bool) (color.Color, bool) {
 			return color.NRGBA{R: 244, G: 246, B: 249, A: 255}, true
 		case theme.ColorNamePlaceHolder:
 			return color.NRGBA{R: 132, G: 148, B: 167, A: 255}, true
+		case theme.ColorNameDisabled:
+			// Secondary text (also used for disabled controls) must stay
+			// readable on the charcoal background — the Fyne default is
+			// near-black and effectively hides low-importance labels.
+			return color.NRGBA{R: 138, G: 151, B: 165, A: 255}, true
 		case theme.ColorNamePrimary, theme.ColorNameFocus, theme.ColorNameHyperlink:
 			return color.NRGBA{R: 45, G: 212, B: 191, A: 255}, true
 		case theme.ColorNameSelection:
@@ -69,6 +74,10 @@ func premiumColor(name fyne.ThemeColorName, dark bool) (color.Color, bool) {
 		return color.NRGBA{R: 16, G: 24, B: 40, A: 255}, true
 	case theme.ColorNamePlaceHolder:
 		return color.NRGBA{R: 102, G: 112, B: 133, A: 255}, true
+	case theme.ColorNameDisabled:
+		// Secondary text must remain readable on the off-white background;
+		// the Fyne default light disabled colour is almost white.
+		return color.NRGBA{R: 91, G: 107, B: 127, A: 255}, true
 	case theme.ColorNamePrimary, theme.ColorNameFocus, theme.ColorNameHyperlink:
 		return color.NRGBA{R: 15, G: 118, B: 110, A: 255}, true
 	case theme.ColorNameSelection:
