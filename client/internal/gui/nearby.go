@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -12,7 +13,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/discovery"
@@ -116,9 +116,6 @@ func (w *Window) stopNearbyFromUI(message string) {
 	if w.nearbyButton != nil {
 		w.nearbyButton.SetText("Nearby")
 	}
-	if w.nearbyProgress != nil {
-		w.nearbyProgress.Stop()
-	}
 	if w.nearbyDialog != nil {
 		w.nearbyDialog.Hide()
 	}
@@ -146,12 +143,7 @@ func (w *Window) failNearbyStart(err error) {
 	if w.nearbyButton != nil {
 		w.nearbyButton.SetText("Nearby")
 	}
-	if w.nearbyProgress != nil {
-		w.nearbyProgress.Stop()
-	}
-	if w.nearbyStopButton != nil {
-		w.nearbyStopButton.SetText("Close")
-	}
+	log.Printf("Nearby start failed: %v", err)
 	message := friendlyNearbyStartError(err)
 	if w.nearbyPeerStatus != nil {
 		w.nearbyPeerStatus.SetText(message)
@@ -175,26 +167,22 @@ func friendlyNearbyStartError(err error) string {
 }
 
 func (w *Window) showNearbyDialog() {
-	// Keep this surface minimal: a status line, the peer list, and Stop.
-	// Users already understand Nearby; no instructions/manual text here.
+	// Keep this surface minimal: a status line and the peer list. The
+	// dialog's own Close button stops the session (via SetOnClosed).
 	w.nearbyPeerStatus = widget.NewLabelWithStyle("Searching…", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	w.nearbyProgress = widget.NewProgressBarInfinite()
+	w.nearbyPeerStatus.Wrapping = fyne.TextWrapWord
 	w.nearbyPeerList = container.NewVBox()
 	listScroll := container.NewVScroll(w.nearbyPeerList)
-	listScroll.SetMinSize(fyne.NewSize(430, 260))
-	stopButton := widget.NewButtonWithIcon("Stop Nearby", theme.CancelIcon(), func() {
-		if w.nearbyActive {
-			w.stopNearbyFromUI("Nearby Wi-Fi pairing stopped.")
-		} else if w.nearbyDialog != nil {
-			w.nearbyDialog.Hide()
-		}
-	})
-	w.nearbyStopButton = stopButton
+	listHeight := float32(260)
+	dialogSize := fyne.NewSize(460, 380)
+	if w.isMobile {
+		listHeight = 180
+		dialogSize = fyne.NewSize(400, 300)
+	}
+	listScroll.SetMinSize(fyne.NewSize(430, listHeight))
 	content := container.NewPadded(container.NewVBox(
 		w.nearbyPeerStatus,
-		w.nearbyProgress,
 		listScroll,
-		stopButton,
 	))
 	nearbyDialog := dialog.NewCustom("Nearby users", "Close", content, w.window)
 	nearbyDialog.SetOnClosed(func() {
@@ -203,9 +191,8 @@ func (w *Window) showNearbyDialog() {
 		}
 	})
 	w.nearbyDialog = nearbyDialog
-	nearbyDialog.Resize(fyne.NewSize(460, 380))
+	nearbyDialog.Resize(dialogSize)
 	nearbyDialog.Show()
-	w.nearbyProgress.Start()
 	w.refreshNearbyPeerList()
 }
 
@@ -252,16 +239,10 @@ func (w *Window) refreshNearbyPeerList() {
 	if len(w.nearbyPeers) == 0 {
 		heading := widget.NewLabelWithStyle("No nearby users yet", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 		w.nearbyPeerList.Add(heading)
-		if w.nearbyProgress != nil {
-			w.nearbyProgress.Start()
-		}
 		if w.nearbyPeerStatus != nil {
 			w.nearbyPeerStatus.SetText("Searching…")
 		}
 	} else {
-		if w.nearbyProgress != nil {
-			w.nearbyProgress.Stop()
-		}
 		instances := make([]string, 0, len(w.nearbyPeers))
 		for instance := range w.nearbyPeers {
 			instances = append(instances, instance)
