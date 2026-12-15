@@ -181,6 +181,14 @@ std::size_t LocalApiService::inbox_count() const {
     return state_.inbox_count();
 }
 
+std::size_t LocalApiService::registered_count() const {
+    return state_.registered_count();
+}
+
+std::size_t LocalApiService::queued_count() const {
+    return state_.queued_count();
+}
+
 void LocalApiService::handle_status() {
     char response[256]{};
     std::snprintf(

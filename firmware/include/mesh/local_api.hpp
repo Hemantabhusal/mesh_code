@@ -48,6 +48,8 @@ class LocalApiService {
         std::uint32_t jitter_ms);
     bool has_due_outbound(std::uint32_t now_ms);
     std::size_t inbox_count() const;
+    std::size_t registered_count() const;
+    std::size_t queued_count() const;
 
   private:
     void handle_status();
