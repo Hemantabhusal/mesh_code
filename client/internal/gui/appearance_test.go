@@ -57,8 +57,15 @@ func assertThemeColorMatchesVariant(
 ) {
 	t.Helper()
 	got := application.Settings().Theme().Color(theme.ColorNameBackground, theme.VariantLight)
-	expected := theme.DefaultTheme().Color(theme.ColorNameBackground, want)
+	expected, ok := premiumColor(theme.ColorNameBackground, want == theme.VariantDark)
+	if !ok {
+		t.Fatalf("no premium background defined for variant %v", want)
+	}
 	if got != expected {
-		t.Fatalf("background color = %v, want %v", got, expected)
+		t.Fatalf("background color = %v, want premium %v", got, expected)
+	}
+	primary, ok := premiumColor(theme.ColorNamePrimary, want == theme.VariantDark)
+	if !ok || application.Settings().Theme().Color(theme.ColorNamePrimary, theme.VariantLight) != primary {
+		t.Fatalf("primary accent does not match premium palette for %v", want)
 	}
 }
