@@ -169,7 +169,7 @@ func StartLAN(ctx context.Context, identity *security.Identity, label string, no
 	}
 	session.server = server
 
-	resolver, err := zeroconf.NewResolver()
+	resolver, err := zeroconf.NewResolver(zeroconf.SelectIfaces(lanMulticastInterfaces()))
 	if err != nil {
 		server.Shutdown()
 		listener.Close()
@@ -198,7 +198,38 @@ func registerLANService(instance, shortID string, port int, text []string) (*zer
 	if len(ips) == 0 {
 		return nil, fmt.Errorf("no usable local IP address (enable Wi-Fi and reconnect)")
 	}
-	return zeroconf.RegisterProxy(instance, LANServiceType, LANDomain, port, "mesh-"+shortID, ips, text, nil)
+	return zeroconf.RegisterProxy(instance, LANServiceType, LANDomain, port, "mesh-"+shortID, ips, text, lanMulticastInterfaces())
+}
+
+// lanMulticastInterfaces returns up interfaces carrying a non-loopback
+// address, without requiring the FlagMulticast bit. Android's Go runtime
+// does not reliably report that flag for wlan0, which makes zeroconf's own
+// interface filter return an empty list ("no suitable IPv4 interface").
+func lanMulticastInterfaces() []net.Interface {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var result []net.Interface
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			if ipNet, ok := address.(*net.IPNet); ok && !ipNet.IP.IsLoopback() {
+				result = append(result, iface)
+				break
+			}
+		}
+	}
+	if len(result) == 0 {
+		log.Printf("lanMulticastInterfaces: none found among %d interfaces", len(interfaces))
+	}
+	return result
 }
 
 func lanHostIPs() []string {
