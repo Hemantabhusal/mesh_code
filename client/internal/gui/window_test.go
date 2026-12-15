@@ -303,8 +303,16 @@ func TestWindowSendsDirectMessageAsynchronously(t *testing.T) {
 		direct.sendBody != "encrypted hello" {
 		t.Fatalf("direct send = node %d, peer %#v, body %q", direct.sendSource, direct.sendPeer, direct.sendBody)
 	}
-	if view.composer.Text != "" || view.sendButton.Disabled() {
-		t.Fatal("successful send did not restore the composer")
+	if view.composer.Text != "" {
+		t.Fatal("successful send did not clear the composer")
+	}
+	// Empty composer keeps Send disabled; focus returns to the composer so
+	// the next message can be typed immediately.
+	if !view.sendButton.Disabled() {
+		t.Fatal("send button should be disabled for an empty composer")
+	}
+	if view.window.Canvas().Focused() != fyne.Focusable(view.composer) {
+		t.Fatal("composer did not regain focus after send")
 	}
 	_ = service
 }
@@ -323,7 +331,7 @@ func TestWindowReportsFailedDirectSend(t *testing.T) {
 
 	view.sendCurrent()
 	waitForGUI(t, func() bool { return strings.Contains(view.status.Text, "node unavailable") })
-	if view.status.Text != "Send failed: node unavailable" {
+	if view.status.Text != "Send failed. node unavailable" {
 		t.Fatalf("status = %q, want send failure and error", view.status.Text)
 	}
 }
@@ -576,6 +584,80 @@ func TestContactHoldButtonReportsSecondaryTapPosition(t *testing.T) {
 	}
 	if tapped {
 		t.Fatal("secondary tap also fired the normal tap action")
+	}
+}
+
+func TestComposerByteCounterBlocksOverLimit(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+	direct := &fakeDirectMessenger{sendStarted: make(chan struct{}, 1)}
+	view.direct = direct
+	view.connectedNodeID = 1
+	view.selectContact(0)
+
+	view.composer.SetText("hello")
+	if view.composerCounter.Text != "5/100 bytes" {
+		t.Fatalf("counter = %q, want 5/100 bytes", view.composerCounter.Text)
+	}
+	if view.sendButton.Disabled() {
+		t.Fatal("send button disabled for a valid message")
+	}
+
+	view.composer.SetText(strings.Repeat("a", 101))
+	// SetText may not fire OnChanged in test widgets; the counter/Guard must
+	// still be correct after the explicit refresh sendCurrent performs.
+	view.refreshComposerState()
+	if view.composerCounter.Text != "101/100 bytes" {
+		t.Fatalf("counter = %q, want 101/100 bytes", view.composerCounter.Text)
+	}
+	if !view.sendButton.Disabled() {
+		t.Fatal("send button enabled for an over-limit message")
+	}
+	view.sendCurrent()
+	if !strings.Contains(view.status.Text, "101 bytes") ||
+		!strings.Contains(view.status.Text, "LoRa limit is 100 bytes") {
+		t.Fatalf("status = %q, want a byte-limit explanation", view.status.Text)
+	}
+	select {
+	case <-direct.sendStarted:
+		t.Fatal("over-limit message was submitted to the direct messenger")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if view.composer.Text != strings.Repeat("a", 101) {
+		t.Fatal("over-limit send did not preserve the composer text")
+	}
+}
+
+func TestFriendlyNodeErrorHidesTechnicalDetails(t *testing.T) {
+	raw := errors.New(`contact node: Get "http://192.168.4.1/v1/status": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`)
+	friendly := friendlyNodeError(raw)
+	if strings.Contains(friendly, "192.168") || strings.Contains(friendly, "context") ||
+		strings.Contains(friendly, "http") {
+		t.Fatalf("friendly error leaks technical details: %q", friendly)
+	}
+	if !strings.Contains(friendly, "MeshNode Wi-Fi") {
+		t.Fatalf("friendly error = %q, want actionable Wi-Fi guidance", friendly)
+	}
+	if got := friendlyNodeError(errors.New("dial tcp 192.168.4.1:80: connect: connection refused")); !strings.Contains(got, "No node answered") {
+		t.Fatalf("connection-refused mapping = %q", got)
+	}
+	if got := friendlyNodeError(errors.New("node returned HTTP 503: registry_full")); !strings.Contains(got, "full") {
+		t.Fatalf("registry-full mapping = %q", got)
+	}
+	if got := friendlyNodeError(errors.New("message exceeds 100 bytes")); got != "message exceeds 100 bytes" {
+		t.Fatalf("short local errors should pass through, got %q", got)
+	}
+}
+
+func TestConversationNearBottomThreshold(t *testing.T) {
+	if !conversationNearBottom(0, 300, 500) {
+		t.Fatal("content shorter than viewport should count as near bottom")
+	}
+	if !conversationNearBottom(920, 2000, 1000) {
+		t.Fatal("within 80px of the bottom should stick")
+	}
+	if conversationNearBottom(500, 2000, 1000) {
+		t.Fatal("reading older messages should not be treated as near bottom")
 	}
 }
 

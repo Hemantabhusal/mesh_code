@@ -40,6 +40,10 @@ protocol/    Language-independent packet specification
   and compares a 6-digit verification code, and both sides save the contact.
   Holding a conversation name in the GUI offers **Delete messages** (both
   directions, this device only) and **Delete user** (contact + local history).
+  The composer shows a live byte counter (Send is disabled over the 100-byte
+  LoRa limit), background sync preserves your scroll position while reading
+  older messages, and node failures are shown as short actionable guidance
+  instead of raw HTTP/timeout errors.
 
 Phase 2 passed its physical acceptance run on logical Nodes A and Z: 20 direct
 A-to-Z messages and one reverse message were received and decrypted, the

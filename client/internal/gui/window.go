@@ -63,6 +63,7 @@ type Window struct {
 	conversationView         *container.Scroll
 	conversationName         *widget.Label
 	composer                 *widget.Entry
+	composerCounter          *widget.Label
 	sendButton               *widget.Button
 	status                   *widget.Label
 	connectionDot            *canvas.Circle
@@ -133,6 +134,9 @@ func NewWindow(
 	view.composer.SetPlaceHolder("Message")
 	view.composer.Disable()
 	view.composer.OnSubmitted = func(string) { view.sendCurrent() }
+	view.composer.OnChanged = func(string) { view.refreshComposerState() }
+	view.composerCounter = widget.NewLabel(fmt.Sprintf("0/%d bytes", history.MaxMessageBytes))
+	view.composerCounter.Importance = widget.LowImportance
 	view.sendButton = widget.NewButtonWithIcon("Send", theme.MailSendIcon(), view.sendCurrent)
 	view.sendButton.Disable()
 	view.checkButton = widget.NewButtonWithIcon("Sync now", theme.ViewRefreshIcon(), view.checkMessages)
@@ -183,7 +187,8 @@ func (w *Window) content() fyne.CanvasObject {
 
 	w.status.Wrapping = fyne.TextWrapWord
 	composerRow := container.NewBorder(nil, nil, nil, w.sendButton, w.composer)
-	bottom := container.NewVBox(widget.NewSeparator(), w.status, composerRow)
+	counterRow := container.NewBorder(nil, nil, nil, w.composerCounter, widget.NewLabel(""))
+	bottom := container.NewVBox(widget.NewSeparator(), w.status, composerRow, counterRow)
 	right := container.NewBorder(container.NewPadded(header), container.NewPadded(bottom), nil, nil, w.conversationView)
 
 	split := container.NewHSplit(left, right)
@@ -205,7 +210,7 @@ func (w *Window) startNodeConnection(syncAfterConnect bool) {
 			if err != nil {
 				w.connectedNodeID = 0
 				w.automaticSyncRetryAfter = time.Now().Add(automaticSyncFailureBackoff)
-				w.automaticSyncStatus = "Node connection: " + err.Error()
+				w.automaticSyncStatus = "Node: " + friendlyNodeError(err)
 				w.checkButton.Disable()
 				w.connectionDot.FillColor = color.NRGBA{R: 170, G: 74, B: 74, A: 255}
 				w.connectionDot.Refresh()
@@ -277,6 +282,34 @@ func (w *Window) refreshContactList() {
 	w.contactList.Refresh()
 }
 
+// refreshComposerState updates the live byte counter and enables Send only
+// when a non-empty message fits the LoRa limit. It never warns about length;
+// over-limit input simply cannot be sent.
+func (w *Window) refreshComposerState() {
+	if w.composer == nil {
+		return
+	}
+	byteCount := len([]byte(w.composer.Text))
+	if w.composerCounter != nil {
+		w.composerCounter.SetText(fmt.Sprintf("%d/%d bytes", byteCount, history.MaxMessageBytes))
+	}
+	if w.sendButton == nil {
+		return
+	}
+	if w.selected >= 0 && !w.sendInProgress && byteCount > 0 && byteCount <= history.MaxMessageBytes {
+		w.sendButton.Enable()
+	} else {
+		w.sendButton.Disable()
+	}
+}
+
+func (w *Window) focusComposer() {
+	if w.window == nil || w.composer == nil || w.composer.Disabled() {
+		return
+	}
+	w.window.Canvas().Focus(w.composer)
+}
+
 func (w *Window) selectContact(index int) {
 	if index < 0 || index >= len(w.contacts) {
 		return
@@ -285,10 +318,11 @@ func (w *Window) selectContact(index int) {
 	w.conversationName.SetText(w.contacts[index].Name)
 	if !w.sendInProgress {
 		w.composer.Enable()
-		w.sendButton.Enable()
 	}
+	w.refreshComposerState()
 	w.status.SetText("")
-	w.refreshConversation()
+	w.refreshConversationStick()
+	w.focusComposer()
 }
 
 func (w *Window) sendCurrent() {
@@ -310,6 +344,13 @@ func (w *Window) sendCurrent() {
 
 	peer := w.contacts[w.selected]
 	body := w.composer.Text
+	if len([]byte(body)) > history.MaxMessageBytes {
+		w.status.SetText(fmt.Sprintf(
+			"Your message is %d bytes — the LoRa limit is %d bytes. Shorten it and try again.",
+			len([]byte(body)), history.MaxMessageBytes))
+		w.refreshComposerState()
+		return
+	}
 	sourceNode := w.connectedNodeID
 	w.sendInProgress = true
 	w.sendButton.Disable()
@@ -322,18 +363,20 @@ func (w *Window) sendCurrent() {
 		fyne.Do(func() {
 			w.sendInProgress = false
 			if w.selected >= 0 && w.selected < len(w.contacts) {
-				w.sendButton.Enable()
 				w.composer.Enable()
 			}
 			if message.ID != "" || err == nil {
 				w.composer.SetText("")
 			}
-			w.refreshConversation()
+			w.refreshComposerState()
+			w.refreshConversationStick()
 			if err != nil {
-				w.status.SetText("Send failed: " + err.Error())
+				w.status.SetText("Send failed. " + friendlyNodeError(err))
+				w.focusComposer()
 				return
 			}
 			w.status.SetText("Stored durably on node.")
+			w.focusComposer()
 		})
 	}()
 }
@@ -378,11 +421,11 @@ func (w *Window) startMessageSync(manual bool) {
 			w.refreshConversation()
 			if err != nil {
 				if manual {
-					w.status.SetText("Check messages failed: " + err.Error())
+					w.status.SetText("Check messages failed. " + friendlyNodeError(err))
 					return
 				}
 				w.automaticSyncRetryAfter = time.Now().Add(automaticSyncFailureBackoff)
-				w.automaticSyncStatus = "Automatic sync paused: " + err.Error()
+				w.automaticSyncStatus = "Automatic sync paused. " + friendlyNodeError(err)
 				w.status.SetText(w.automaticSyncStatus)
 				return
 			}
@@ -415,7 +458,36 @@ func formatSyncResult(result chat.SyncResult) string {
 	)
 }
 
+func conversationNearBottom(offsetY, contentHeight, viewportHeight float64) bool {
+	if viewportHeight <= 0 || contentHeight <= viewportHeight {
+		return true
+	}
+	return contentHeight-viewportHeight-offsetY <= 80
+}
+
 func (w *Window) refreshConversation() {
+	w.refreshConversationMode(false)
+}
+
+func (w *Window) refreshConversationStick() {
+	w.refreshConversationMode(true)
+}
+
+// refreshConversationMode rebuilds the message list. Unless sticking to the
+// bottom was requested (opening a conversation, or just sending), the current
+// scroll position is preserved so background sync never yanks the view while
+// the user is reading older messages.
+func (w *Window) refreshConversationMode(stickToBottom bool) {
+	wasNearBottom := true
+	var previousOffset fyne.Position
+	if w.conversationView != nil {
+		previousOffset = w.conversationView.Offset
+		wasNearBottom = conversationNearBottom(
+			float64(previousOffset.Y),
+			float64(w.conversation.Size().Height),
+			float64(w.conversationView.Size().Height),
+		)
+	}
 	w.conversation.RemoveAll()
 	if w.selected < 0 || w.selected >= len(w.contacts) {
 		w.conversation.Refresh()
@@ -426,11 +498,33 @@ func (w *Window) refreshConversation() {
 		w.status.SetText(err.Error())
 		return
 	}
+	if len(messages) == 0 {
+		empty := widget.NewLabel("No messages yet. Say hello — delivery can take a few seconds over LoRa.")
+		empty.Wrapping = fyne.TextWrapWord
+		w.conversation.Add(empty)
+	}
+	currentDay := ""
 	for _, message := range messages {
+		day := message.CreatedAt.Local().Format("2006-01-02")
+		if day != currentDay {
+			currentDay = day
+			dayLabel := widget.NewLabelWithStyle(
+				message.CreatedAt.Local().Format("Mon Jan 2, 2006"),
+				fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
+			dayLabel.Importance = widget.LowImportance
+			w.conversation.Add(dayLabel)
+		}
 		w.conversation.Add(messageBubble(message))
 	}
 	w.conversation.Refresh()
-	w.conversationView.ScrollToBottom()
+	if w.conversationView == nil {
+		return
+	}
+	if stickToBottom || wasNearBottom {
+		w.conversationView.ScrollToBottom()
+	} else {
+		w.conversationView.ScrollToOffset(previousOffset)
+	}
 }
 
 func messageBubble(message history.Message) fyne.CanvasObject {
