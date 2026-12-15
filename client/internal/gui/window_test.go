@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"net"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/chat"
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
-	"github.com/Hemantabhusal/mesh_code/client/internal/discovery"
 	"github.com/Hemantabhusal/mesh_code/client/internal/history"
 	"github.com/Hemantabhusal/mesh_code/client/internal/nodeapi"
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
@@ -812,42 +810,6 @@ func TestMessageBubbleShowsStateAndTime(t *testing.T) {
 	})
 	if label := findLabel(bubble, "Delivered · 14:05"); label == nil {
 		t.Fatal("message bubble does not show compact state and time metadata")
-	}
-}
-
-func TestHandleLANEventReplacesStaleInstanceWithSameShortID(t *testing.T) {
-	view, _, cleanup := newWindowWithContact(t)
-	defer cleanup()
-
-	view.nearbyActive = true
-	view.nearbyPeers = make(map[string]discovery.LANPeer)
-	view.nearbyPeerList = view.contactList // non-nil container
-	view.nearbyPeerStatus = widget.NewLabel("")
-
-	oldPeer := discovery.LANPeer{
-		Instance:  "Mesh-d634dc5e-old1",
-		ShortID:   "d634dc5e",
-		Label:     "mesh-client",
-		Addresses: []net.IP{net.ParseIP("192.168.1.84")},
-		Port:      36325,
-	}
-	newPeer := discovery.LANPeer{
-		Instance:  "Mesh-d634dc5e-new2",
-		ShortID:   "d634dc5e",
-		Label:     "mesh-client",
-		Addresses: []net.IP{net.ParseIP("192.168.1.84")},
-		Port:      36615,
-	}
-
-	view.handleLANEvent(nil, discovery.LANEvent{Kind: discovery.LANPeerFound, Peer: oldPeer})
-	view.handleLANEvent(nil, discovery.LANEvent{Kind: discovery.LANPeerFound, Peer: newPeer})
-
-	if len(view.nearbyPeers) != 1 {
-		t.Fatalf("nearbyPeers count = %d, want 1 after replacing stale instance", len(view.nearbyPeers))
-	}
-	got, ok := view.nearbyPeers[newPeer.Instance]
-	if !ok || got.Port != 36615 {
-		t.Fatalf("nearbyPeers = %#v, want only new instance on port 36615", view.nearbyPeers)
 	}
 }
 
