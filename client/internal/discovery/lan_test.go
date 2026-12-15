@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/grandcat/zeroconf"
+
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
 )
@@ -110,5 +112,87 @@ func TestLANHandshakeReject(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for rejection")
+	}
+}
+
+func TestForwardEntriesMergesPartialRecordsAndGoodbye(t *testing.T) {
+	identity := testIdentity(t)
+	session, _, _ := loopbackLANSession(t, identity, "observer")
+	entries := make(chan *zeroconf.ServiceEntry, 4)
+	go session.forwardEntries(entries)
+
+	record := zeroconf.NewServiceRecord("Mesh-deadbeef-1234", LANServiceType, LANDomain)
+	// TXT/SRV first, no address yet: must not emit a half-usable peer.
+	entries <- &zeroconf.ServiceEntry{
+		ServiceRecord: *record,
+		Port:          4711,
+		TTL:           120,
+		Text:          []string{"v=1", "id=deadbeef", "label=partial-peer"},
+	}
+	select {
+	case event := <-session.Events():
+		t.Fatalf("unexpected event for incomplete peer: %+v", event)
+	case <-time.After(250 * time.Millisecond):
+	}
+	// Address record arrives separately: peer becomes complete.
+	entries <- &zeroconf.ServiceEntry{
+		ServiceRecord: *record,
+		Port:          4711,
+		TTL:           120,
+		AddrIPv4:      []net.IP{net.ParseIP("192.168.1.50")},
+	}
+	select {
+	case event := <-session.Events():
+		if event.Kind != LANPeerFound || event.Peer.Label != "partial-peer" ||
+			event.Peer.Port != 4711 || len(event.Peer.Addresses) != 1 {
+			t.Fatalf("found event = %+v", event)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("peer never became complete after address record")
+	}
+	// Goodbye records may carry only the instance name: still a Lost event.
+	entries <- &zeroconf.ServiceEntry{ServiceRecord: *record, TTL: 0}
+	select {
+	case event := <-session.Events():
+		if event.Kind != LANPeerLost || event.Peer.Instance != "Mesh-deadbeef-1234" {
+			t.Fatalf("lost event = %+v", event)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("goodbye record did not produce a lost event")
+	}
+}
+
+func TestRequestPeerFallsBackToReachableAddress(t *testing.T) {
+	identityA := testIdentity(t)
+	identityB := testIdentity(t)
+	sessionA, _, _ := loopbackLANSession(t, identityA, "alice-laptop")
+	sessionB, peerB, _ := loopbackLANSession(t, identityB, "bob-laptop")
+	// Unreachable private address first in the list (same preferred class as
+	// loopback, so order is preserved), then the real loopback address.
+	// Dialling must fall through to the second.
+	peerB.Addresses = []net.IP{net.ParseIP("192.168.254.1"), net.ParseIP("127.0.0.1")}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	type result struct {
+		exchange ExchangePeer
+		err      error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		exchange, err := sessionA.RequestPeer(ctx, peerB)
+		resultCh <- result{exchange, err}
+	}()
+	_ = respondToFirstRequest(t, sessionB, true)
+	select {
+	case got := <-resultCh:
+		if got.err != nil {
+			t.Fatalf("RequestPeer() with fallback error = %v", got.err)
+		}
+		if got.exchange.Card != contact.NewCard(identityB) {
+			t.Fatalf("fallback exchange card = %#v, want Bob card", got.exchange.Card)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for fallback handshake")
 	}
 }

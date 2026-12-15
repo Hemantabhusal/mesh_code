@@ -226,53 +226,113 @@ func (s *LANSession) emit(event LANEvent) bool {
 }
 
 func (s *LANSession) forwardEntries(entries <-chan *zeroconf.ServiceEntry) {
+	// mDNS responders (especially macOS) may send SRV/TXT and address records
+	// in separate messages, and goodbye records may contain little more than
+	// the instance name. Merge partial records per instance and only emit a
+	// peer once it is complete; emit Lost for TTL 0 by instance regardless.
+	partials := make(map[string]*LANPeer)
 	for entry := range entries {
-		peer, ok := lanPeerFromEntry(entry, s.instance)
-		if !ok {
+		if entry == nil || entry.Instance == "" || entry.Instance == s.instance {
 			continue
 		}
-		kind := LANPeerFound
 		if entry.TTL == 0 {
-			kind = LANPeerLost
+			peer := LANPeer{Instance: entry.Instance}
+			if cached, ok := partials[entry.Instance]; ok {
+				peer = cloneLANPeer(*cached)
+				delete(partials, entry.Instance)
+			}
+			if !s.emit(LANEvent{Kind: LANPeerLost, Peer: peer}) {
+				return
+			}
+			continue
 		}
-		if !s.emit(LANEvent{Kind: kind, Peer: peer}) {
+		peer, ok := partials[entry.Instance]
+		if !ok {
+			peer = &LANPeer{Instance: entry.Instance}
+			partials[entry.Instance] = peer
+		}
+		mergeServiceEntry(peer, entry)
+		if peer.ShortID == "" || peer.address() == "" {
+			continue
+		}
+		if !s.emit(LANEvent{Kind: LANPeerFound, Peer: cloneLANPeer(*peer)}) {
 			return
 		}
 	}
 }
 
-func lanPeerFromEntry(entry *zeroconf.ServiceEntry, ownInstance string) (LANPeer, bool) {
-	if entry == nil || entry.Instance == "" || entry.Instance == ownInstance {
-		return LANPeer{}, false
+func cloneLANPeer(peer LANPeer) LANPeer {
+	peer.Addresses = append([]net.IP(nil), peer.Addresses...)
+	return peer
+}
+
+func mergeServiceEntry(peer *LANPeer, entry *zeroconf.ServiceEntry) {
+	if entry.Port != 0 {
+		peer.Port = entry.Port
 	}
-	fields := make(map[string]string)
 	for _, item := range entry.Text {
 		key, value, found := strings.Cut(item, "=")
-		if found {
-			fields[key] = value
+		if !found {
+			continue
+		}
+		switch key {
+		case "v":
+			// Only version 1 is understood; incomplete/unknown versions do
+			// not produce a usable short ID below.
+			if value != "1" {
+				peer.ShortID = ""
+			}
+		case "id":
+			if decoded, err := hex.DecodeString(value); err == nil && len(decoded) == 4 {
+				peer.ShortID = value
+			}
+		case "label":
+			peer.Label = SanitizeLabel(value)
 		}
 	}
-	shortID := fields["id"]
-	decoded, err := hex.DecodeString(shortID)
-	if fields["v"] != "1" || err != nil || len(decoded) != 4 {
-		return LANPeer{}, false
-	}
-	peer := LANPeer{
-		Instance: entry.Instance,
-		ShortID:  shortID,
-		Label:    SanitizeLabel(fields["label"]),
-		Port:     entry.Port,
+	appendUniqueIP := func(ip net.IP) {
+		for _, existing := range peer.Addresses {
+			if existing.Equal(ip) {
+				return
+			}
+		}
+		peer.Addresses = append(peer.Addresses, append(net.IP(nil), ip...))
 	}
 	for _, ip := range entry.AddrIPv4 {
-		peer.Addresses = append(peer.Addresses, append(net.IP(nil), ip...))
+		appendUniqueIP(ip)
 	}
 	for _, ip := range entry.AddrIPv6 {
-		peer.Addresses = append(peer.Addresses, append(net.IP(nil), ip...))
+		appendUniqueIP(ip)
 	}
-	if peer.address() == "" {
-		return LANPeer{}, false
+}
+
+// candidateAddresses orders dial targets: loopback/private IPv4 first (the
+// normal hotspot/LAN case), then other IPv4, then IPv6. A peer may advertise
+// several interface addresses (Wi-Fi plus virtual/Docker interfaces); trying
+// each in turn makes stale or unreachable entries fall through instead of
+// failing the whole pairing attempt.
+func (p LANPeer) candidateAddresses() []string {
+	var preferred, otherV4, v6 []string
+	seen := make(map[string]bool)
+	add := func(list *[]string, ip net.IP) {
+		address := net.JoinHostPort(ip.String(), fmt.Sprint(p.Port))
+		if !seen[address] {
+			seen[address] = true
+			*list = append(*list, address)
+		}
 	}
-	return peer, true
+	for _, ip := range p.Addresses {
+		if ip4 := ip.To4(); ip4 != nil {
+			if ip4.IsLoopback() || ip4.IsPrivate() {
+				add(&preferred, ip4)
+			} else {
+				add(&otherV4, ip4)
+			}
+		} else {
+			add(&v6, ip)
+		}
+	}
+	return append(append(preferred, otherV4...), v6...)
 }
 
 func (s *LANSession) serve() {
@@ -379,14 +439,24 @@ func (s *LANSession) Respond(requestID string, accepted bool) error {
 // RequestPeer connects to a discovered peer, sends our card, and waits for
 // their accept/reject decision and (on acceptance) their card.
 func (s *LANSession) RequestPeer(ctx context.Context, peer LANPeer) (ExchangePeer, error) {
-	address := peer.address()
-	if address == "" {
+	addresses := peer.candidateAddresses()
+	if len(addresses) == 0 {
 		return ExchangePeer{}, fmt.Errorf("discovered peer has no usable address")
 	}
-	dialer := net.Dialer{Timeout: 5 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", address)
-	if err != nil {
-		return ExchangePeer{}, fmt.Errorf("connect to nearby peer: %w", err)
+	var conn net.Conn
+	var lastErr error
+	for _, address := range addresses {
+		dialer := net.Dialer{Timeout: 3 * time.Second}
+		conn, lastErr = dialer.DialContext(ctx, "tcp", address)
+		if lastErr == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if conn == nil {
+		return ExchangePeer{}, fmt.Errorf("connect to nearby peer: %w", lastErr)
 	}
 	defer conn.Close()
 	deadline := time.Now().Add(lanDecisionTimeout)

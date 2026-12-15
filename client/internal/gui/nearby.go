@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -243,6 +244,27 @@ func (w *Window) refreshNearbyPeerList() {
 	}
 }
 
+// friendlyNearbyError hides raw socket details (IPs, ports, dial errors)
+// behind what the user can do next.
+func friendlyNearbyError(err error) string {
+	if err == nil {
+		return ""
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "connection refused"):
+		return "That user is no longer available. Ask them to open Nearby again, then try again."
+	case strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timeout"):
+		return "Couldn't reach that user. Stay on the same Wi-Fi/hotspot and try again."
+	case strings.Contains(lower, "no usable address") ||
+		strings.Contains(lower, "wait for nearby response") ||
+		strings.Contains(lower, "unexpected nearby response"):
+		return "That user stopped responding. Ask them to open Nearby again, then try again."
+	default:
+		return "Nearby request didn't go through. Stay on the same Wi-Fi and try again."
+	}
+}
+
 func (w *Window) requestNearbyPeer(peer discovery.LANPeer) {
 	session := w.nearbySession
 	if session == nil || !w.nearbyActive {
@@ -271,7 +293,12 @@ func (w *Window) requestNearbyPeer(peer discovery.LANPeer) {
 				if errors.Is(err, discovery.ErrPairingRejected) {
 					w.status.SetText(fmt.Sprintf("%s rejected the nearby request.", name))
 				} else {
-					w.status.SetText("Nearby request failed: " + err.Error())
+					// A failed dial usually means a stale discovery entry
+					// (their Nearby window already closed). Drop it so it
+					// cannot be tapped again, and explain plainly.
+					delete(w.nearbyPeers, peer.Instance)
+					w.refreshNearbyPeerList()
+					w.status.SetText(fmt.Sprintf("%s: %s", name, friendlyNearbyError(err)))
 				}
 				return
 			}
