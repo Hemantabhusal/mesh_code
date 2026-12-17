@@ -192,14 +192,15 @@ func (w *Window) showNearbyDialog() {
 	w.nearbyPeerStatus = widget.NewLabelWithStyle("Searching…", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	w.nearbyPeerStatus.Wrapping = fyne.TextWrapWord
 	w.nearbyPeerList = container.NewVBox()
+	s := currentUIScale()
 	listScroll := container.NewVScroll(w.nearbyPeerList)
-	listWidth := float32(340)
-	listHeight := float32(220)
-	dialogSize := fyne.NewSize(400, 330)
+	listWidth := 340 * s
+	listHeight := 220 * s
+	dialogSize := fyne.NewSize(400*s, 330*s)
 	if w.isMobile {
-		listWidth = 280
-		listHeight = 160
-		dialogSize = fyne.NewSize(330, 270)
+		listWidth = 280 * s
+		listHeight = 160 * s
+		dialogSize = fyne.NewSize(330*s, 270*s)
 	}
 	listScroll.SetMinSize(fyne.NewSize(listWidth, listHeight))
 	content := container.NewPadded(container.NewVBox(
@@ -386,10 +387,11 @@ func (w *Window) showIncomingNearbyRequest(session *discovery.LANSession, event 
 		},
 		w.window,
 	)
+	s := currentUIScale()
 	if w.isMobile {
-		reqDialog.Resize(fyne.NewSize(316, 220))
+		reqDialog.Resize(fyne.NewSize(316*s, 220*s))
 	} else {
-		reqDialog.Resize(fyne.NewSize(380, 220))
+		reqDialog.Resize(fyne.NewSize(380*s, 220*s))
 	}
 	reqDialog.Show()
 }
@@ -509,11 +511,12 @@ func (w *Window) showPairingCodeDialogExchange(peer discovery.ExchangePeer, intr
 		actions,
 	))
 	confirmDialog = dialog.NewCustomWithoutButtons("Verify pairing code", content, w.window)
-	dialogW := float32(390)
-	dialogH := float32(395)
+	s := currentUIScale()
+	dialogW := 390 * s
+	dialogH := 395 * s
 	if w.isMobile {
-		dialogW = 316
-		dialogH = 385
+		dialogW = 316 * s
+		dialogH = 385 * s
 	}
 	confirmDialog.Resize(fyne.NewSize(dialogW, dialogH))
 	confirmDialog.Show()

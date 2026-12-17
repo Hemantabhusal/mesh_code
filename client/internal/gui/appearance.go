@@ -108,10 +108,37 @@ func paletteFor(dark bool) uiPalette {
 
 // fixedVariantTheme keeps the standard Fyne theme while overriding its color
 // palette and balanced cross-DPI spacing for both Studio Paper (light) and
-// Obsidian Dot (dark) modes.
+// Obsidian Dot (dark) modes. On Android devices where Fyne's coarse DPI step
+// drops below native scaling (e.g. 375 dpi snapping to 2.0x instead of 2.34x),
+// scale compensates smoothly without affecting desktop or normal 3.0x phones.
 type fixedVariantTheme struct {
 	fyne.Theme
 	variant fyne.ThemeVariant
+	scale   float32
+}
+
+func currentUIScale() float32 {
+	if application := fyne.CurrentApp(); application != nil {
+		if t, ok := application.Settings().Theme().(*fixedVariantTheme); ok && t.scale > 0 {
+			return t.scale
+		}
+	}
+	return 1.0
+}
+
+// computeMobileScaleBoost compensates for Fyne's coarse Android DPI bucket
+// (which snaps 270..404 dpi down to 2.0x, making 1080p phones look ~540dp wide
+// and zoomed out compared to native Android apps like WhatsApp). Normal ~360dp
+// phones keep 1.0; wider portrait canvases smoothly boost up to 1.32x.
+func computeMobileScaleBoost(portraitWidth float32) float32 {
+	if portraitWidth <= 410 {
+		return 1.0
+	}
+	boost := portraitWidth / 400.0
+	if boost > 1.32 {
+		boost = 1.32
+	}
+	return boost
 }
 
 func premiumColor(name fyne.ThemeColorName, dark bool) (color.Color, bool) {
@@ -199,25 +226,31 @@ func (t *fixedVariantTheme) Color(
 // Size provides a compact, balanced scale that stays consistent across 100%
 // Linux and 125–150% Windows laptop displays as well as high-DPI phones.
 func (t *fixedVariantTheme) Size(name fyne.ThemeSizeName) float32 {
+	s := t.scale
+	if s <= 0 {
+		s = 1.0
+	}
 	switch name {
 	case theme.SizeNamePadding:
-		return 5
+		return 5 * s
 	case theme.SizeNameInnerPadding:
-		return 8
+		return 8 * s
 	case theme.SizeNameLineSpacing:
-		return 4
+		return 4 * s
 	case theme.SizeNameText:
-		return 13.5
+		return 13.5 * s
 	case theme.SizeNameSubHeadingText:
-		return 15.5
+		return 15.5 * s
 	case theme.SizeNameHeadingText:
-		return 19
+		return 19 * s
 	case theme.SizeNameCaptionText:
-		return 11
+		return 11 * s
+	case theme.SizeNameInlineIcon:
+		return 20 * s
 	case theme.SizeNameInputRadius:
-		return 12
+		return 12 * s
 	case theme.SizeNameSelectionRadius:
-		return 12
+		return 12 * s
 	case theme.SizeNameSeparatorThickness:
 		return 1
 	default:
@@ -243,8 +276,15 @@ func restoreAppearance(application fyne.App) appearanceMode {
 }
 
 func applyAppearance(application fyne.App, mode appearanceMode, persist bool) {
+	applyAppearanceWithScale(application, mode, currentUIScale(), persist)
+}
+
+func applyAppearanceWithScale(application fyne.App, mode appearanceMode, scale float32, persist bool) {
 	if application == nil {
 		return
+	}
+	if scale <= 0 {
+		scale = 1.0
 	}
 	variant := theme.VariantLight
 	if mode == appearanceDark {
@@ -253,6 +293,7 @@ func applyAppearance(application fyne.App, mode appearanceMode, persist bool) {
 	application.Settings().SetTheme(&fixedVariantTheme{
 		Theme:   theme.DefaultTheme(),
 		variant: variant,
+		scale:   scale,
 	})
 	if persist {
 		application.Preferences().SetString(appearancePreferenceKey, string(mode))
@@ -263,37 +304,50 @@ func (w *Window) isDark() bool {
 	return w != nil && w.appearance == appearanceDark
 }
 
-func (w *Window) toggleAppearance() {
-	next := appearanceDark
-	if w.appearance == appearanceDark {
-		next = appearanceLight
+func (w *Window) applyMobileScaleBoost(canvasSize fyne.Size) {
+	if !w.isMobile || w.application == nil || canvasSize.Width <= 0 || canvasSize.Height <= 0 {
+		return
 	}
-	applyAppearance(w.application, next, true)
-	w.appearance = next
-	if w.appearanceButton != nil {
-		w.appearanceButton.SetIcon(themeToggleIcon(next == appearanceDark))
+	portraitW := canvasSize.Width
+	if canvasSize.Height < portraitW {
+		portraitW = canvasSize.Height
 	}
+	boost := computeMobileScaleBoost(portraitW)
+	diff := boost - w.uiScale
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff < 0.03 {
+		return
+	}
+	w.uiScale = boost
+	applyAppearanceWithScale(w.application, w.appearance, boost, false)
+	w.refreshCustomThemeWidgets()
+}
+
+func (w *Window) refreshCustomThemeWidgets() {
+	dark := w.isDark()
 	if w.dotBackdrop != nil {
-		w.dotBackdrop.SetDark(next == appearanceDark)
+		w.dotBackdrop.SetDark(dark)
 	}
 	if w.contactsBackdrop != nil {
-		w.contactsBackdrop.SetDark(next == appearanceDark)
+		w.contactsBackdrop.SetDark(dark)
 	}
 	if w.sidebarBg != nil {
-		w.sidebarBg.FillColor = paletteFor(next == appearanceDark).surfaceBg
+		w.sidebarBg.FillColor = paletteFor(dark).surfaceBg
 		w.sidebarBg.Refresh()
 	}
 	if w.signalPill != nil {
-		w.signalPill.SetDark(next == appearanceDark)
+		w.signalPill.SetDark(dark)
 	}
 	if w.chatSignalPill != nil {
-		w.chatSignalPill.SetDark(next == appearanceDark)
+		w.chatSignalPill.SetDark(dark)
 	}
 	if w.brandDot != nil {
-		w.brandDot.SetColor(paletteFor(next == appearanceDark).accent)
+		w.brandDot.SetColor(paletteFor(dark).accent)
 	}
 	if w.sendButton != nil {
-		w.sendButton.SetDark(next == appearanceDark)
+		w.sendButton.SetDark(dark)
 	}
 	if w.contactList != nil {
 		w.refreshContactList()
@@ -301,4 +355,21 @@ func (w *Window) toggleAppearance() {
 	if w.conversation != nil {
 		w.refreshConversation()
 	}
+}
+
+func (w *Window) toggleAppearance() {
+	next := appearanceDark
+	if w.appearance == appearanceDark {
+		next = appearanceLight
+	}
+	scale := w.uiScale
+	if scale <= 0 {
+		scale = 1.0
+	}
+	applyAppearanceWithScale(w.application, next, scale, true)
+	w.appearance = next
+	if w.appearanceButton != nil {
+		w.appearanceButton.SetIcon(themeToggleIcon(next == appearanceDark))
+	}
+	w.refreshCustomThemeWidgets()
 }

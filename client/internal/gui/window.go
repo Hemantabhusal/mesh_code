@@ -52,6 +52,7 @@ type Window struct {
 	window                   fyne.Window
 	application              fyne.App
 	isMobile                 bool
+	uiScale                  float32
 	appearance               appearanceMode
 	appearanceButton         *widget.Button
 	settingsButton           *widget.Button
@@ -169,6 +170,7 @@ func newWindowWithDeviceMode(
 		window:           window,
 		application:      application,
 		isMobile:         isMobile,
+		uiScale:          1.0,
 		appearance:       appearance,
 		dotBackdrop:      newDotMatrixBackground(dark),
 		contactsBackdrop: newDotMatrixBackground(dark),
@@ -325,7 +327,11 @@ func (w *Window) content() fyne.CanvasObject {
 
 		w.mobileRoot = container.NewStack(w.contactsPane)
 		w.showingChat = false
-		return w.mobileRoot
+		return container.New(&mobileScaleLayout{
+			onSize: func(size fyne.Size) {
+				go fyne.Do(func() { w.applyMobileScaleBoost(size) })
+			},
+		}, w.mobileRoot)
 	}
 
 	// Desktop (Laptop): balanced 2-pane studio layout with consistent cross-DPI sizing.
@@ -967,9 +973,10 @@ func (w *Window) showOwnQR() {
 		},
 		w.window,
 	)
-	dialogSize := fyne.NewSize(340, 390)
+	s := currentUIScale()
+	dialogSize := fyne.NewSize(340*s, 390*s)
 	if w.isMobile {
-		dialogSize = fyne.NewSize(316, 375)
+		dialogSize = fyne.NewSize(316*s, 375*s)
 	}
 	qrDialog.Resize(dialogSize)
 	qrDialog.Show()

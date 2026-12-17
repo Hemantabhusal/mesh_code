@@ -50,6 +50,18 @@ func TestWindowToggleAppearanceSwitchesAndPersistsMode(t *testing.T) {
 	assertThemeColorMatchesVariant(t, application, theme.VariantLight)
 }
 
+func TestComputeMobileScaleBoost(t *testing.T) {
+	if got := computeMobileScaleBoost(360); got != 1.0 {
+		t.Fatalf("boost(360) = %v, want 1.0 for normal 3x phone", got)
+	}
+	if got := computeMobileScaleBoost(400); got != 1.0 {
+		t.Fatalf("boost(400) = %v, want 1.0", got)
+	}
+	if got := computeMobileScaleBoost(540); got < 1.25 || got > 1.35 {
+		t.Fatalf("boost(540) = %v, want ~1.32 boost for Fyne 2.0x Android DPI cliff", got)
+	}
+}
+
 func assertThemeColorMatchesVariant(
 	t *testing.T,
 	application fyne.App,

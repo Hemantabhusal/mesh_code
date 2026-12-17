@@ -70,7 +70,7 @@ type fixedDotRenderer struct {
 }
 
 func (r *fixedDotRenderer) Layout(size fyne.Size) {
-	dia := r.dot.diameter
+	dia := r.dot.diameter * currentUIScale()
 	x := (size.Width - dia) / 2
 	y := (size.Height - dia) / 2
 	r.circle.Move(fyne.NewPos(x, y))
@@ -78,7 +78,8 @@ func (r *fixedDotRenderer) Layout(size fyne.Size) {
 }
 
 func (r *fixedDotRenderer) MinSize() fyne.Size {
-	return fyne.NewSize(r.dot.diameter, r.dot.diameter)
+	dia := r.dot.diameter * currentUIScale()
+	return fyne.NewSize(dia, dia)
 }
 
 func (r *fixedDotRenderer) Refresh() {
@@ -299,7 +300,10 @@ func (r *signalBadgeRenderer) labelText() string {
 }
 
 func (r *signalBadgeRenderer) syncVisuals() {
+	s := currentUIScale()
 	p := paletteFor(r.badge.dark)
+	r.bg.CornerRadius = 15 * s
+	r.label.TextSize = 11.5 * s
 	r.label.Text = r.labelText()
 	switch {
 	case r.badge.connecting:
@@ -334,27 +338,27 @@ func (r *signalBadgeRenderer) syncVisuals() {
 }
 
 func (r *signalBadgeRenderer) Layout(size fyne.Size) {
+	s := currentUIScale()
 	r.bg.Move(fyne.NewPos(0, 0))
 	r.bg.Resize(size)
 
 	centerY := size.Height / 2
-	x := float32(10)
+	x := 10 * s
 
-	// Status dot (7x7)
-	r.dot.Move(fyne.NewPos(x, centerY-3.5))
-	r.dot.Resize(fyne.NewSize(7, 7))
-	x += 13
+	dotDia := 7 * s
+	r.dot.Move(fyne.NewPos(x, centerY-dotDia/2))
+	r.dot.Resize(fyne.NewSize(dotDia, dotDia))
+	x += 13 * s
 
-	// 4 rising LoRa signal bars
-	barHeights := [4]float32{4, 7, 10, 13}
-	baseY := centerY + 6.5
+	barHeights := [4]float32{4 * s, 7 * s, 10 * s, 13 * s}
+	baseY := centerY + 6.5*s
 	for i, bar := range r.bars {
 		h := barHeights[i]
 		bar.Move(fyne.NewPos(x, baseY-h))
-		bar.Resize(fyne.NewSize(2.5, h))
-		x += 4.5
+		bar.Resize(fyne.NewSize(2.5*s, h))
+		x += 4.5 * s
 	}
-	x += 4
+	x += 4 * s
 
 	textSize := r.label.MinSize()
 	r.label.Move(fyne.NewPos(x, centerY-textSize.Height/2))
@@ -362,10 +366,11 @@ func (r *signalBadgeRenderer) Layout(size fyne.Size) {
 }
 
 func (r *signalBadgeRenderer) MinSize() fyne.Size {
+	s := currentUIScale()
+	r.label.TextSize = 11.5 * s
 	r.label.Text = r.labelText()
 	textSize := r.label.MinSize()
-	// left pad (10) + dot (7) + gap (6) + 4 bars (18) + gap (4) + text + right pad (11)
-	return fyne.NewSize(10+7+6+18+4+textSize.Width+11, 30)
+	return fyne.NewSize((10+7+6+18+4+11)*s+textSize.Width, 30*s)
 }
 
 func (r *signalBadgeRenderer) Refresh() {
@@ -513,7 +518,14 @@ func (r *contactCardRenderer) subtitle() string {
 }
 
 func (r *contactCardRenderer) syncVisuals() {
+	s := currentUIScale()
 	p := paletteFor(r.card.dark)
+	r.bg.CornerRadius = 14 * s
+	r.avatarInitial.TextSize = 15 * s
+	r.nameText.TextSize = 14 * s
+	r.previewText.TextSize = 12 * s
+	r.timeText.TextSize = 11 * s
+	r.chevron.TextSize = 16 * s
 	if r.card.selected {
 		r.bg.FillColor = p.surfaceSelected
 		r.bg.StrokeColor = p.borderAccent
@@ -534,11 +546,12 @@ func (r *contactCardRenderer) syncVisuals() {
 }
 
 func (r *contactCardRenderer) Layout(size fyne.Size) {
+	s := currentUIScale()
 	r.bg.Move(fyne.NewPos(0, 0))
 	r.bg.Resize(size)
 
-	const avatarDia float32 = 38
-	avatarX := float32(12)
+	avatarDia := 38 * s
+	avatarX := 12 * s
 	avatarY := (size.Height - avatarDia) / 2
 	r.avatarBg.Move(fyne.NewPos(avatarX, avatarY))
 	r.avatarBg.Resize(fyne.NewSize(avatarDia, avatarDia))
@@ -550,37 +563,38 @@ func (r *contactCardRenderer) Layout(size fyne.Size) {
 	))
 	r.avatarInitial.Resize(initSize)
 
-	rightPad := float32(12)
+	rightPad := 12 * s
 	chevSize := r.chevron.MinSize()
 	chevX := size.Width - rightPad - chevSize.Width
 	r.chevron.Move(fyne.NewPos(chevX, (size.Height-chevSize.Height)/2))
 	r.chevron.Resize(chevSize)
 
 	timeSize := r.timeText.MinSize()
-	timeX := chevX - 6 - timeSize.Width
+	timeX := chevX - 6*s - timeSize.Width
 	if r.card.timestamp != "" {
-		r.timeText.Move(fyne.NewPos(timeX, 12))
+		r.timeText.Move(fyne.NewPos(timeX, 12*s))
 		r.timeText.Resize(timeSize)
 	}
 
-	textX := avatarX + avatarDia + 12
-	textWidth := chevX - textX - 8
+	textX := avatarX + avatarDia + 12*s
+	textWidth := chevX - textX - 8*s
 	if textWidth < 40 {
 		textWidth = 40
 	}
 	nameSize := r.nameText.MinSize()
 	prevSize := r.previewText.MinSize()
-	totalTextH := nameSize.Height + 3 + prevSize.Height
+	totalTextH := nameSize.Height + 3*s + prevSize.Height
 	topY := (size.Height - totalTextH) / 2
 
 	r.nameText.Move(fyne.NewPos(textX, topY))
 	r.nameText.Resize(fyne.NewSize(textWidth, nameSize.Height))
-	r.previewText.Move(fyne.NewPos(textX, topY+nameSize.Height+3))
+	r.previewText.Move(fyne.NewPos(textX, topY+nameSize.Height+3*s))
 	r.previewText.Resize(fyne.NewSize(textWidth, prevSize.Height))
 }
 
 func (r *contactCardRenderer) MinSize() fyne.Size {
-	return fyne.NewSize(180, 62)
+	s := currentUIScale()
+	return fyne.NewSize(180*s, 62*s)
 }
 
 func (r *contactCardRenderer) Refresh() {
@@ -719,28 +733,32 @@ func (r *touchSendRenderer) syncVisuals() {
 }
 
 func (r *touchSendRenderer) Layout(size fyne.Size) {
+	s := currentUIScale()
+	r.bg.CornerRadius = 12 * s
+	r.label.TextSize = 13 * s
 	r.bg.Move(fyne.NewPos(0, 0))
 	r.bg.Resize(size)
-	iconDia := float32(18)
+	iconDia := 18 * s
 	if r.btn.compact {
 		r.icon.Move(fyne.NewPos((size.Width-iconDia)/2, (size.Height-iconDia)/2))
 		r.icon.Resize(fyne.NewSize(iconDia, iconDia))
 		return
 	}
 	labelSize := r.label.MinSize()
-	totalW := iconDia + 6 + labelSize.Width
+	totalW := iconDia + 6*s + labelSize.Width
 	startX := (size.Width - totalW) / 2
 	r.icon.Move(fyne.NewPos(startX, (size.Height-iconDia)/2))
 	r.icon.Resize(fyne.NewSize(iconDia, iconDia))
-	r.label.Move(fyne.NewPos(startX+iconDia+6, (size.Height-labelSize.Height)/2))
+	r.label.Move(fyne.NewPos(startX+iconDia+6*s, (size.Height-labelSize.Height)/2))
 	r.label.Resize(labelSize)
 }
 
 func (r *touchSendRenderer) MinSize() fyne.Size {
+	s := currentUIScale()
 	if r.btn.compact {
-		return fyne.NewSize(46, 38)
+		return fyne.NewSize(46*s, 38*s)
 	}
-	return fyne.NewSize(86, 38)
+	return fyne.NewSize(86*s, 38*s)
 }
 
 func (r *touchSendRenderer) Refresh() {
@@ -862,18 +880,19 @@ func shortStateLabel(state history.State) string {
 
 // buildDateChip renders a subtle floating date pill over the dotted canvas.
 func buildDateChip(dayText string, dark bool) fyne.CanvasObject {
+	s := currentUIScale()
 	p := paletteFor(dark)
 	bg := canvas.NewRectangle(p.surfaceElevated)
-	bg.CornerRadius = 11
+	bg.CornerRadius = 11 * s
 	bg.StrokeColor = p.border
 	bg.StrokeWidth = 1
 
 	txt := canvas.NewText(dayText, p.textSecondary)
-	txt.TextSize = 10.5
+	txt.TextSize = 10.5 * s
 	txt.TextStyle = fyne.TextStyle{Bold: true}
 	txt.Alignment = fyne.TextAlignCenter
 
-	return container.New(&centeredChipLayout{padX: 12, padY: 4}, bg, txt)
+	return container.New(&centeredChipLayout{padX: 12 * s, padY: 4 * s}, bg, txt)
 }
 
 type centeredChipLayout struct {
@@ -905,13 +924,14 @@ func (l *centeredChipLayout) Layout(objects []fyne.CanvasObject, size fyne.Size)
 // buildEmptyConversationState renders a calm LoRa-branded empty state over the
 // dotted canvas when a conversation has no messages yet.
 func buildEmptyConversationState(contactName string, dark bool) fyne.CanvasObject {
+	s := currentUIScale()
 	p := paletteFor(dark)
 	icon := canvas.NewImageFromResource(svgRadioEmpty)
 	icon.FillMode = canvas.ImageFillContain
-	icon.SetMinSize(fyne.NewSize(34, 34))
+	icon.SetMinSize(fyne.NewSize(34*s, 34*s))
 
 	title := canvas.NewText("Encrypted LoRa Channel", p.textPrimary)
-	title.TextSize = 14
+	title.TextSize = 14 * s
 	title.TextStyle = fyne.TextStyle{Bold: true}
 	title.Alignment = fyne.TextAlignCenter
 
@@ -920,11 +940,11 @@ func buildEmptyConversationState(contactName string, dark bool) fyne.CanvasObjec
 		sub = "Select a conversation or tap Nearby to add someone"
 	}
 	subtitle := canvas.NewText(sub, p.textSecondary)
-	subtitle.TextSize = 11.5
+	subtitle.TextSize = 11.5 * s
 	subtitle.Alignment = fyne.TextAlignCenter
 
 	cardBg := canvas.NewRectangle(p.surfaceElevated)
-	cardBg.CornerRadius = 16
+	cardBg.CornerRadius = 16 * s
 	cardBg.StrokeColor = p.border
 	cardBg.StrokeWidth = 1
 
@@ -985,8 +1005,9 @@ func buildChatBubble(msg history.Message, maxWidth float32, dark bool) fyne.Canv
 		strokeColor = p.outBubbleBorder
 	}
 
+	s := currentUIScale()
 	background := canvas.NewRectangle(bgColor)
-	background.CornerRadius = 16
+	background.CornerRadius = 16 * s
 	background.StrokeColor = strokeColor
 	background.StrokeWidth = 1
 
@@ -1015,17 +1036,17 @@ func buildChatBubble(msg history.Message, maxWidth float32, dark bool) fyne.Canv
 	bubbleInner := container.New(
 		&tightBubbleLayout{
 			bodyText: msg.Body,
-			padX:     8,
-			padY:     2,
-			gap:      -6,
-			minWidth: 112,
-			maxWidth: maxWidth,
+			padX:     8 * s,
+			padY:     2 * s,
+			gap:      -6 * s,
+			minWidth: 112 * s,
+			maxWidth: maxWidth * s,
 		},
 		body,
 		meta,
 	)
 	bubble := container.New(&stackLayout{}, background, bubbleInner)
-	return container.New(&bubbleRowLayout{alignRight: isOutgoing, marginX: 10}, bubble)
+	return container.New(&bubbleRowLayout{alignRight: isOutgoing, marginX: 10 * s}, bubble)
 }
 
 type stackLayout struct{}
@@ -1090,35 +1111,36 @@ func (l *bubbleRowLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 // buildQRShowcaseCard wraps the scannable QR image inside a soft, rounded
 // studio card with a pill identity badge instead of a raw boxy square.
 func buildQRShowcaseCard(qrImage *canvas.Image, shortID string, dark bool) fyne.CanvasObject {
+	s := currentUIScale()
 	p := paletteFor(dark)
 
 	qrFrameBg := canvas.NewRectangle(color.White)
-	qrFrameBg.CornerRadius = 22
+	qrFrameBg.CornerRadius = 22 * s
 	qrFrameBg.StrokeColor = p.border
 	qrFrameBg.StrokeWidth = 1.5
 
 	qrImage.FillMode = canvas.ImageFillContain
-	qrImage.SetMinSize(fyne.NewSize(196, 196))
+	qrImage.SetMinSize(fyne.NewSize(196*s, 196*s))
 
 	qrCard := container.New(
-		&centeredInsetLayout{pad: 16},
+		&centeredInsetLayout{pad: 16 * s},
 		qrFrameBg,
 		qrImage,
 	)
 
 	idBg := canvas.NewRectangle(p.accentSoft)
-	idBg.CornerRadius = 14
+	idBg.CornerRadius = 14 * s
 	idBg.StrokeColor = p.borderAccent
 	idBg.StrokeWidth = 1
 
 	idTxt := canvas.NewText("ID "+shortID, p.accent)
-	idTxt.TextSize = 12
+	idTxt.TextSize = 12 * s
 	idTxt.TextStyle = fyne.TextStyle{Bold: true, Monospace: true}
 	idTxt.Alignment = fyne.TextAlignCenter
-	idPill := container.New(&centeredChipLayout{padX: 14, padY: 6}, idBg, idTxt)
+	idPill := container.New(&centeredChipLayout{padX: 14 * s, padY: 6 * s}, idBg, idTxt)
 
 	hint := canvas.NewText("Scan or save to share your public key", p.textSecondary)
-	hint.TextSize = 11.5
+	hint.TextSize = 11.5 * s
 	hint.Alignment = fyne.TextAlignCenter
 
 	return container.NewVBox(
@@ -1163,38 +1185,64 @@ func formatSpacedCode(code string) string {
 // buildPairingCodeCard displays the 6-digit SAS code inside a bold, centered
 // rounded pill card that never overflows on mobile screens.
 func buildPairingCodeCard(code string, dark bool) fyne.CanvasObject {
+	s := currentUIScale()
 	p := paletteFor(dark)
 	bg := canvas.NewRectangle(p.accentSoft)
-	bg.CornerRadius = 16
+	bg.CornerRadius = 16 * s
 	bg.StrokeColor = p.borderAccent
 	bg.StrokeWidth = 1.5
 
 	txt := canvas.NewText(formatSpacedCode(code), p.accent)
-	txt.TextSize = 24
+	txt.TextSize = 24 * s
 	txt.TextStyle = fyne.TextStyle{Bold: true, Monospace: true}
 	txt.Alignment = fyne.TextAlignCenter
 
-	return container.New(&centeredChipLayout{padX: 22, padY: 12}, bg, txt)
+	return container.New(&centeredChipLayout{padX: 22 * s, padY: 12 * s}, bg, txt)
 }
 
 // buildNearbyPeerCard wraps one discovered Nearby Wi-Fi user inside a clean,
 // compact rounded card with a vertically centered Connect button (never
 // stretched to full card height).
 func buildNearbyPeerCard(name, shortID string, action *widget.Button, dark bool) fyne.CanvasObject {
+	s := currentUIScale()
 	p := paletteFor(dark)
 	bg := canvas.NewRectangle(p.surfaceElevated)
-	bg.CornerRadius = 14
+	bg.CornerRadius = 14 * s
 	bg.StrokeColor = p.border
 	bg.StrokeWidth = 1
 
 	nameText := canvas.NewText(name, p.textPrimary)
-	nameText.TextSize = 14
+	nameText.TextSize = 14 * s
 	nameText.TextStyle = fyne.TextStyle{Bold: true}
 
 	idText := canvas.NewText("ID "+shortID, p.textSecondary)
-	idText.TextSize = 11.5
+	idText.TextSize = 11.5 * s
 
 	info := container.NewVBox(nameText, idText)
 	row := container.NewBorder(nil, nil, container.NewCenter(info), container.NewCenter(action))
-	return container.New(&centeredInsetLayout{pad: 10}, bg, row)
+	return container.New(&centeredInsetLayout{pad: 10 * s}, bg, row)
+}
+
+// mobileScaleLayout wraps the mobile root so on the first real canvas layout
+// we detect Fyne's coarse Android DPI bucket and smoothly boost UI sizes if
+// the phone was snapped down to a zoomed-out 2.0x scale.
+type mobileScaleLayout struct {
+	onSize func(fyne.Size)
+}
+
+func (l *mobileScaleLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	if len(objects) == 0 {
+		return fyne.NewSize(0, 0)
+	}
+	return objects[0].MinSize()
+}
+
+func (l *mobileScaleLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	if l.onSize != nil && size.Width > 0 && size.Height > 0 {
+		l.onSize(size)
+	}
+	for _, o := range objects {
+		o.Move(fyne.NewPos(0, 0))
+		o.Resize(size)
+	}
 }
