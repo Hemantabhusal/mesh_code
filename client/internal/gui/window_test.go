@@ -12,6 +12,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/driver/mobile"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -823,10 +824,11 @@ func TestMessageBubbleHasUsefulMinimumWidth(t *testing.T) {
 		State:     history.StateReceived,
 		Direction: history.DirectionIncoming,
 	})
-	if bubble.MinSize().Width < 280 {
+	width := bubble.MinSize().Width
+	if width < 110 || width > 260 {
 		t.Fatalf(
-			"message bubble minimum width = %.1f, want at least 280",
-			bubble.MinSize().Width,
+			"short message bubble width = %.1f, want compact proportional width between 110 and 260",
+			width,
 		)
 	}
 }
@@ -1036,6 +1038,91 @@ func TestFriendlyNodeErrorMapsUnknownPeerNode(t *testing.T) {
 	got := friendlyNodeError(chat.ErrPeerNodeUnknown)
 	if !strings.Contains(got, "LoRa") || !strings.Contains(got, "MeshNode") {
 		t.Fatalf("friendlyNodeError(ErrPeerNodeUnknown) = %q, want actionable LoRa discovery guidance", got)
+	}
+}
+
+func TestTouchSendButtonFiresOnceOnTouchDownAndDeduplicatesTap(t *testing.T) {
+	application := test.NewApp()
+	defer application.Quit()
+	fires := 0
+	btn := newTouchSendButton(true, true, func() { fires++ })
+
+	// Mobile touch-down fires immediately (before Android keyboard collapses),
+	// and the trailing Tapped event is deduplicated.
+	btn.TouchDown(&mobile.TouchEvent{})
+	btn.Tapped(&fyne.PointEvent{})
+	if fires != 1 {
+		t.Fatalf("fires = %d, want 1", fires)
+	}
+
+	// Disabled button never fires.
+	btn.Disable()
+	btn.lastFired = time.Time{}
+	btn.TouchDown(&mobile.TouchEvent{})
+	btn.Tapped(&fyne.PointEvent{})
+	if fires != 1 {
+		t.Fatalf("disabled button fired: fires = %d", fires)
+	}
+}
+
+func TestSignalBadgeShowsNodeStateAndTaps(t *testing.T) {
+	application := test.NewApp()
+	defer application.Quit()
+	tapped := false
+	badge := newSignalBadge(true, false, func() { tapped = true })
+	badge.SetState(true, false, 2)
+	badge.Tapped(&fyne.PointEvent{})
+	if !tapped {
+		t.Fatal("tapping signalBadge did not invoke callback")
+	}
+	if badge.MinSize().Width < 80 || badge.MinSize().Height < 28 {
+		t.Fatalf("signalBadge MinSize = %v, want visible pill size", badge.MinSize())
+	}
+}
+
+func TestContactCardReportsTapAndLongPress(t *testing.T) {
+	application := test.NewApp()
+	defer application.Quit()
+	var tapped bool
+	var holdPos fyne.Position
+	card := newContactCard(
+		chat.Contact{Name: "Biswash", NodeID: 3},
+		"hello there",
+		"19:55",
+		false,
+		true,
+		func() { tapped = true },
+		func(pos fyne.Position) { holdPos = pos },
+	)
+	card.Tapped(&fyne.PointEvent{})
+	card.TappedSecondary(&fyne.PointEvent{AbsolutePosition: fyne.NewPos(20, 40)})
+	if !tapped || holdPos.X != 20 || holdPos.Y != 40 {
+		t.Fatalf("contactCard tapped=%v holdPos=%v", tapped, holdPos)
+	}
+}
+
+func TestDotMatrixBackgroundRendersInBothThemes(t *testing.T) {
+	bg := newDotMatrixBackground(false)
+	lightImg := bg.renderImage(64, 64)
+	bg.SetDark(true)
+	darkImg := bg.renderImage(64, 64)
+	if lightImg.At(0, 0) == darkImg.At(0, 0) {
+		t.Fatal("dotMatrixBackground did not change color between light and dark themes")
+	}
+}
+
+func TestValidatePairingContactName(t *testing.T) {
+	if _, msg := validatePairingContactName(""); msg == "" {
+		t.Fatal("empty name should fail validation")
+	}
+	if _, msg := validatePairingContactName("   \t  "); msg == "" {
+		t.Fatal("whitespace-only name should fail validation")
+	}
+	if got, msg := validatePairingContactName(" A "); msg != "" || got != "A" {
+		t.Fatalf("single non-space char got=(%q, %q), want (\"A\", \"\")", got, msg)
+	}
+	if _, msg := validatePairingContactName(strings.Repeat("x", 65)); msg == "" {
+		t.Fatal("over-64-char name should fail validation")
 	}
 }
 

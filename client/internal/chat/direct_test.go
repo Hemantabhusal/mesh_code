@@ -816,7 +816,10 @@ func TestDirectServiceLearnsPeerNodeViaLoRaPresenceDiscovery(t *testing.T) {
 
 	// Sync receives Bob's announce (node 3), a stranger's announce (node 4), and
 	// a forged entry with Bob's hash but wrong public key (node 9).
+	// Firmware /v1/discovery returns hex-encoded 32-byte public keys.
 	strangerCard := contact.NewCard(stranger)
+	bobPubHex := hex.EncodeToString(bob.PublicKeyBytes())
+	strangerPubHex := hex.EncodeToString(stranger.PublicKeyBytes())
 	node.snapshot = nodeapi.DiscoverySnapshot{
 		PairingActive: true,
 		Peers: []nodeapi.DiscoveryPeer{
@@ -824,21 +827,21 @@ func TestDirectServiceLearnsPeerNodeViaLoRaPresenceDiscovery(t *testing.T) {
 				Kind:       "announce",
 				SourceNode: 4,
 				UserHash:   strangerCard.UserHash,
-				PublicKey:  strangerCard.PublicKey,
+				PublicKey:  strangerPubHex,
 				Nonce:      "00112233445566778899aabbccddeeff",
 			},
 			{
 				Kind:       "announce",
 				SourceNode: 9,
 				UserHash:   bobCard.UserHash,
-				PublicKey:  strangerCard.PublicKey,
+				PublicKey:  strangerPubHex,
 				Nonce:      "11112222333344445555666677778888",
 			},
 			{
 				Kind:       "announce",
 				SourceNode: 3,
 				UserHash:   bobCard.UserHash,
-				PublicKey:  bobCard.PublicKey,
+				PublicKey:  bobPubHex,
 				Nonce:      "ffeeddccbbaa99887766554433221100",
 			},
 		},

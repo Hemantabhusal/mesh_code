@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -52,6 +53,7 @@ type SyncResult struct {
 	Rejected             int
 	AcknowledgementsSent int
 	DeliveriesConfirmed  int
+	OutboxUpdated        int
 	LocatorsLearned      int
 }
 
@@ -157,9 +159,11 @@ func (s *DirectService) Sync(ctx context.Context, localNode uint16) (SyncResult,
 	}
 
 	var result SyncResult
-	if err := s.reconcileOutbox(ctx); err != nil {
+	outboxUpdated, err := s.reconcileOutbox(ctx)
+	if err != nil {
 		return result, err
 	}
+	result.OutboxUpdated = outboxUpdated
 	for batch := 0; batch < maximumSyncBatches; batch++ {
 		if err := ctx.Err(); err != nil {
 			return result, err
@@ -197,35 +201,40 @@ func (s *DirectService) Sync(ctx context.Context, localNode uint16) (SyncResult,
 	return result, fmt.Errorf("node returned more than %d non-empty pull batches", maximumSyncBatches)
 }
 
-func (s *DirectService) reconcileOutbox(ctx context.Context) error {
+func (s *DirectService) reconcileOutbox(ctx context.Context) (int, error) {
 	statuses, err := s.node.Outbox(ctx)
 	if err != nil {
-		return fmt.Errorf("synchronize node outbox: %w", err)
+		return 0, fmt.Errorf("synchronize node outbox: %w", err)
 	}
+	updatedCount := 0
 	for _, status := range statuses {
 		if err := ctx.Err(); err != nil {
-			return err
+			return updatedCount, err
 		}
 		next, ok := historyState(status.State)
 		if !ok {
-			return fmt.Errorf("synchronize node outbox: unsupported transport state %q", status.State)
+			return updatedCount, fmt.Errorf("synchronize node outbox: unsupported transport state %q", status.State)
 		}
-		if _, err := s.history.ReconcileOutgoingState(status.MessageID, next); err != nil {
-			return fmt.Errorf("synchronize outgoing message %s: %w", status.MessageID, err)
+		changed, err := s.history.ReconcileOutgoingState(status.MessageID, next)
+		if err != nil {
+			return updatedCount, fmt.Errorf("synchronize outgoing message %s: %w", status.MessageID, err)
+		}
+		if changed {
+			updatedCount++
 		}
 		if status.State == nodeapi.TransportExpired {
 			encodedID, err := hex.DecodeString(status.MessageID)
 			if err != nil || len(encodedID) != len(protocol.MessageID{}) {
-				return fmt.Errorf("synchronize expired message: invalid message ID")
+				return updatedCount, fmt.Errorf("synchronize expired message: invalid message ID")
 			}
 			var messageID protocol.MessageID
 			copy(messageID[:], encodedID)
 			if err := s.node.AcknowledgeOutbox(ctx, messageID); err != nil {
-				return fmt.Errorf("acknowledge expired message %s: %w", status.MessageID, err)
+				return updatedCount, fmt.Errorf("acknowledge expired message %s: %w", status.MessageID, err)
 			}
 		}
 	}
-	return nil
+	return updatedCount, nil
 }
 
 func historyState(state nodeapi.TransportState) (history.State, bool) {
@@ -307,7 +316,17 @@ func (s *DirectService) syncLocators(ctx context.Context, localNode uint16) int 
 			continue
 		}
 		card, known := contactsByHash[peer.UserHash]
-		if !known || card.PublicKey != peer.PublicKey {
+		if !known {
+			continue
+		}
+		// Firmware /v1/discovery encodes public_key as 64 lowercase hex chars,
+		// while contact.Card stores base64url; compare raw 32-byte keys.
+		peerPubKey, err := hex.DecodeString(peer.PublicKey)
+		if err != nil {
+			continue
+		}
+		cardPubKey, err := card.PublicKeyBytes()
+		if err != nil || !bytes.Equal(cardPubKey, peerPubKey) {
 			continue
 		}
 		currentNode, err := s.history.ContactNode(card.UserHash)

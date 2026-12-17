@@ -15,7 +15,6 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -30,8 +29,8 @@ import (
 
 const (
 	nodeConnectionTimeout           = 4 * time.Second
-	messageBubbleMinimumWidth       = 280
-	mobileMessageBubbleMinimumWidth = 180
+	messageBubbleMaxWidth           = 420
+	mobileMessageBubbleMaxWidth     = 265
 	maxQRImageBytes                 = 16 << 20
 )
 
@@ -61,6 +60,12 @@ type Window struct {
 	contactsPane             fyne.CanvasObject
 	chatPane                 fyne.CanvasObject
 	showingChat              bool
+	dotBackdrop              *dotMatrixBackground
+	contactsBackdrop         *dotMatrixBackground
+	sidebarBg                *canvas.Rectangle
+	brandDot                 *fixedDot
+	signalPill               *signalBadge
+	chatSignalPill           *signalBadge
 	nodeURL                  string
 	peerNodeID               uint16
 	ownNodeID                uint16
@@ -84,7 +89,7 @@ type Window struct {
 	conversationName         *widget.Label
 	composer                 *widget.Entry
 	composerCounter          *widget.Label
-	sendButton               *widget.Button
+	sendButton               *touchSendButton
 	status                   *widget.Label
 	connectionDot            *canvas.Circle
 	connectionStatus         *widget.Label
@@ -139,6 +144,7 @@ func newWindowWithDeviceMode(
 ) (*Window, error) {
 	application := fyne.CurrentApp()
 	appearance := restoreAppearance(application)
+	dark := appearance == appearanceDark
 	var savedOwnNodeID uint16
 	if application != nil {
 		if saved := application.Preferences().Int(OwnNodeIDPreferenceKey); saved > 0 && saved < int(^uint16(0)) {
@@ -153,17 +159,21 @@ func newWindowWithDeviceMode(
 	profileName := filepath.Base(filepath.Clean(profileDirectory))
 	identityText := fmt.Sprintf("%s\nID %x", profileName, userHash[:4])
 	if profileName == "profile" {
-		// Mobile app-storage directory is literally named "profile"; an ID-only line is cleaner.
 		identityText = fmt.Sprintf("ID %x", userHash[:4])
 	}
 	identityStatus := widget.NewLabel(identityText)
 	window.SetTitle(fmt.Sprintf("Mesh — %s — %x", profileName, userHash))
 
+	p := paletteFor(dark)
 	view := &Window{
 		window:           window,
 		application:      application,
 		isMobile:         isMobile,
 		appearance:       appearance,
+		dotBackdrop:      newDotMatrixBackground(dark),
+		contactsBackdrop: newDotMatrixBackground(dark),
+		sidebarBg:        canvas.NewRectangle(p.surfaceBg),
+		brandDot:         newFixedDot(9, p.accent),
 		nodeURL:          DefaultNodeURL,
 		ownNodeID:        savedOwnNodeID,
 		identity:         identity,
@@ -180,135 +190,205 @@ func newWindowWithDeviceMode(
 		conversationName: widget.NewLabelWithStyle("No conversation selected", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 		composer:         widget.NewEntry(),
 		status:           widget.NewLabel(""),
-		connectionDot:    canvas.NewCircle(color.NRGBA{R: 170, G: 74, B: 74, A: 255}),
+		connectionDot:    canvas.NewCircle(p.offline),
 		connectionStatus: widget.NewLabel("Node offline"),
 	}
 	view.identityStatus.Importance = widget.LowImportance
+	view.status.Importance = widget.LowImportance
+	view.status.Wrapping = fyne.TextWrapWord
+	view.status.Hide()
+
+	view.signalPill = newSignalBadge(dark, false, view.checkMessages)
+	view.chatSignalPill = newSignalBadge(dark, true, view.checkMessages)
+
 	view.conversationView = container.NewVScroll(view.conversation)
-	view.composer.SetPlaceHolder("Message")
+	view.composer.SetPlaceHolder("Message over LoRa…")
 	view.composer.Disable()
 	view.composer.OnSubmitted = func(string) { view.sendCurrent() }
 	view.composer.OnChanged = func(string) { view.refreshComposerState() }
 	view.composerCounter = widget.NewLabel(fmt.Sprintf("0/%d bytes", history.MaxMessageBytes))
 	view.composerCounter.Importance = widget.LowImportance
-	view.sendButton = widget.NewButtonWithIcon("Send", theme.MailSendIcon(), view.sendCurrent)
-	view.sendButton.Importance = widget.HighImportance
+	view.sendButton = newTouchSendButton(dark, isMobile, view.sendCurrent)
 	view.sendButton.Disable()
+
 	view.checkButton = widget.NewButtonWithIcon("Sync now", theme.ViewRefreshIcon(), view.checkMessages)
 	if isMobile {
 		view.checkButton.SetText("")
 	}
-	view.checkButton.Disable()
+	if node == nil {
+		view.checkButton.Disable()
+	}
+
 	view.nearbyPeers = make(map[string]discovery.LANPeer)
-	view.nearbyButton = widget.NewButtonWithIcon("Nearby", theme.SearchIcon(), view.toggleNearby)
+	view.nearbyButton = widget.NewButtonWithIcon("Nearby", svgRadar, view.toggleNearby)
 	view.nearbyButton.Importance = widget.HighImportance
-	view.appearanceButton = widget.NewButtonWithIcon("", theme.ColorPaletteIcon(), view.toggleAppearance)
+	view.appearanceButton = widget.NewButtonWithIcon("", themeToggleIcon(dark), view.toggleAppearance)
 	view.settingsButton = widget.NewButtonWithIcon("", theme.SettingsIcon(), view.openNodeSettings)
-	view.backButton = widget.NewButtonWithIcon("Back", theme.NavigateBackIcon(), view.showMobileContacts)
+	view.backButton = widget.NewButtonWithIcon("", theme.NavigateBackIcon(), view.showMobileContacts)
 
 	window.SetContent(view.content())
 	if !isMobile {
-		window.Resize(fyne.NewSize(1080, 720))
+		window.Resize(fyne.NewSize(960, 640))
 	}
 	view.refreshContactList()
 	if !isMobile && len(view.contacts) > 0 {
 		view.selectContact(0)
+	} else {
+		view.refreshConversation()
 	}
 	view.startNodeConnection(false)
+	if application != nil && application.Lifecycle() != nil {
+		application.Lifecycle().SetOnEnteredForeground(func() {
+			fyne.Do(func() {
+				view.automaticSyncRetryAfter = time.Time{}
+				if view.connectedNodeID == 0 {
+					view.startNodeConnection(true)
+				} else {
+					view.announcePresenceAsync(view.connectedNodeID)
+					view.startMessageSync(false)
+				}
+			})
+		})
+	}
 	return view, nil
 }
 
+// setStatus records status text and displays the compact notice bar only when
+// visible is true and text is non-empty, preventing background offline retries
+// from flashing technical banners or shifting the layout.
+func (w *Window) setStatus(text string, visible bool) {
+	if w.status == nil {
+		return
+	}
+	w.status.SetText(text)
+	if visible && strings.TrimSpace(text) != "" {
+		w.status.Show()
+	} else {
+		w.status.Hide()
+	}
+}
+
 func (w *Window) content() fyne.CanvasObject {
-	showQR := widget.NewButtonWithIcon("My QR", theme.AccountIcon(), w.showOwnQR)
+	showQR := widget.NewButtonWithIcon("My QR", svgQR, w.showOwnQR)
 	tools := container.NewGridWithColumns(2, showQR, w.nearbyButton)
 
-	accentDot := canvas.NewCircle(theme.Color(theme.ColorNamePrimary))
-	accentDot.Resize(fyne.NewSize(9, 9))
-	brand := container.NewHBox(accentDot, widget.NewLabelWithStyle("Mesh", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}))
-	tagline := widget.NewLabel("Offline LoRa messenger")
-	tagline.Importance = widget.LowImportance
+	brandTitle := widget.NewLabelWithStyle("MESH", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	brand := container.NewHBox(w.brandDot, brandTitle)
 	contactsTitle := widget.NewLabelWithStyle("CONVERSATIONS", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	contactsTitle.Importance = widget.LowImportance
-	// No settings gear in the header on any platform: the node URL defaults
-	// to the Heltec AP address (env vars override on desktop) and peer
-	// locators are learned automatically. The palette button stays.
-	holdHint := widget.NewLabel("Hold a name for more options")
-	holdHint.Importance = widget.LowImportance
-	identityRow := container.NewBorder(nil, nil, nil, w.appearanceButton, w.identityStatus)
-	headerItems := []fyne.CanvasObject{brand}
-	if !w.isMobile {
-		headerItems = append(headerItems, tagline)
-	}
-	headerItems = append(headerItems,
-		identityRow,
-		tools,
-		widget.NewSeparator(),
-		contactsTitle,
-	)
-	if !w.isMobile {
-		headerItems = append(headerItems, holdHint)
-	}
-	leftHeader := container.NewVBox(headerItems...)
-	leftScroll := container.NewVScroll(w.contactList)
-	leftPanel := container.NewBorder(leftHeader, nil, nil, nil, leftScroll)
 
-	w.connectionDot.Resize(fyne.NewSize(10, 10))
-	w.status.Wrapping = fyne.TextWrapWord
+	chatCanvas := container.NewStack(w.dotBackdrop, w.conversationView)
 	composerRow := container.NewBorder(nil, nil, nil, w.sendButton, w.composer)
-	counterRow := container.NewBorder(nil, nil, nil, w.composerCounter, widget.NewLabel(""))
+	counterRow := container.NewBorder(nil, nil, nil, w.composerCounter)
+	composerBox := container.NewPadded(container.NewVBox(w.status, composerRow, counterRow))
 
 	if w.isMobile {
-		connectionRow := container.NewBorder(
-			nil,
-			nil,
-			nil,
-			w.checkButton,
-			container.NewHBox(w.connectionDot, w.connectionStatus),
+		// Unified sleek Contacts screen (no double-stacked header).
+		topRow := container.NewBorder(
+			nil, nil,
+			brand,
+			container.NewHBox(w.signalPill, w.appearanceButton),
 		)
-		topBar := container.NewVBox(
-			container.NewPadded(container.NewVBox(connectionRow, w.status)),
+		idStrip := container.NewBorder(nil, nil, w.identityStatus, nil)
+		contactsHeader := container.NewVBox(
+			topRow,
+			idStrip,
+			tools,
 			widget.NewSeparator(),
+			contactsTitle,
 		)
-		w.contactsPane = container.NewPadded(leftPanel)
+		contactsScroll := container.NewVScroll(w.contactList)
+		w.contactsPane = container.NewStack(
+			w.contactsBackdrop,
+			container.NewPadded(
+				container.NewBorder(contactsHeader, nil, nil, nil, contactsScroll),
+			),
+		)
 
-		chatHeader := container.NewBorder(nil, nil, w.backButton, nil, w.conversationName)
-		chatBottom := container.NewVBox(widget.NewSeparator(), composerRow, counterRow)
+		// Dedicated full-screen Chat pane over the precision dotted canvas.
+		chatHeader := container.NewBorder(
+			nil, nil,
+			container.NewHBox(w.backButton, w.conversationName),
+			w.chatSignalPill,
+		)
+		chatBottom := container.NewVBox(
+			widget.NewSeparator(),
+			composerBox,
+		)
 		w.chatPane = container.NewBorder(
-			container.NewPadded(chatHeader),
-			container.NewPadded(chatBottom),
+			container.NewVBox(container.NewPadded(chatHeader), widget.NewSeparator()),
+			chatBottom,
 			nil,
 			nil,
-			w.conversationView,
+			chatCanvas,
 		)
 
 		w.mobileRoot = container.NewStack(w.contactsPane)
 		w.showingChat = false
-		return container.NewBorder(topBar, nil, nil, nil, w.mobileRoot)
+		return w.mobileRoot
 	}
 
-	leftSize := canvas.NewRectangle(color.Transparent)
-	leftSize.SetMinSize(fyne.NewSize(280, 0))
-	left := container.NewStack(leftSize, container.NewPadded(leftPanel))
+	// Desktop (Laptop): balanced 2-pane studio layout with consistent cross-DPI sizing.
+	sidebarTop := container.NewBorder(nil, nil, brand, w.appearanceButton)
+	holdHint := widget.NewLabel("Right-click a contact for options")
+	holdHint.Importance = widget.LowImportance
+	leftHeader := container.NewVBox(
+		sidebarTop,
+		w.identityStatus,
+		tools,
+		widget.NewSeparator(),
+		contactsTitle,
+		holdHint,
+	)
+	leftScroll := container.NewVScroll(w.contactList)
+	leftPanel := container.NewBorder(leftHeader, nil, nil, nil, leftScroll)
 
-	connectionStatus := container.NewHBox(w.connectionDot, w.connectionStatus, w.checkButton)
-	header := container.NewBorder(nil, nil, nil, connectionStatus, w.conversationName)
-	bottom := container.NewVBox(widget.NewSeparator(), w.status, composerRow, counterRow)
-	right := container.NewBorder(container.NewPadded(header), container.NewPadded(bottom), nil, nil, w.conversationView)
+	leftMin := canvas.NewRectangle(color.Transparent)
+	leftMin.SetMinSize(fyne.NewSize(250, 0))
+	left := container.NewStack(w.sidebarBg, leftMin, container.NewPadded(leftPanel))
+
+	rightHeader := container.NewBorder(
+		nil, nil,
+		w.conversationName,
+		container.NewHBox(w.signalPill, w.checkButton),
+	)
+	rightBottom := container.NewVBox(
+		widget.NewSeparator(),
+		composerBox,
+	)
+	right := container.NewBorder(
+		container.NewVBox(container.NewPadded(rightHeader), widget.NewSeparator()),
+		rightBottom,
+		nil,
+		nil,
+		chatCanvas,
+	)
 
 	split := container.NewHSplit(left, right)
-	split.Offset = 0.29
+	split.Offset = 0.28
 	return split
+}
+
+func (w *Window) updateSignalWidgets(connected, connecting bool, nodeID uint16) {
+	if w.signalPill != nil {
+		w.signalPill.SetState(connected, connecting, nodeID)
+	}
+	if w.chatSignalPill != nil {
+		w.chatSignalPill.SetState(connected, connecting, nodeID)
+	}
 }
 
 func (w *Window) markNodeOffline() {
 	w.connectedNodeID = 0
+	p := paletteFor(w.isDark())
 	if w.connectionDot != nil {
-		w.connectionDot.FillColor = color.NRGBA{R: 170, G: 74, B: 74, A: 255}
+		w.connectionDot.FillColor = p.offline
 		w.connectionDot.Refresh()
 	}
 	if w.connectionStatus != nil {
 		w.connectionStatus.SetText("Node offline")
 	}
+	w.updateSignalWidgets(false, false, 0)
 	if w.checkButton != nil {
 		if w.node != nil && !w.nodeConnectionInProgress && !w.syncInProgress {
 			w.checkButton.Enable()
@@ -335,6 +415,7 @@ func (w *Window) startNodeConnection(syncAfterConnect bool) {
 		return
 	}
 	w.nodeConnectionInProgress = true
+	w.updateSignalWidgets(false, true, 0)
 	if w.checkButton != nil {
 		w.checkButton.Disable()
 	}
@@ -349,20 +430,24 @@ func (w *Window) startNodeConnection(syncAfterConnect bool) {
 				w.automaticSyncStatus = "Node: " + friendlyNodeError(err)
 				w.markNodeOffline()
 				if !w.nearbyActive {
-					w.status.SetText(w.automaticSyncStatus)
+					// Keep the screen calm: record status quietly while the
+					// Signal Pill shows "Offline · Tap" instead of a loud banner.
+					w.setStatus(w.automaticSyncStatus, false)
 				}
 				return
 			}
 			w.automaticSyncRetryAfter = time.Time{}
 			if w.automaticSyncStatus != "" && w.status.Text == w.automaticSyncStatus {
-				w.status.SetText("")
+				w.setStatus("", false)
 			}
 			w.automaticSyncStatus = ""
-			w.connectionDot.FillColor = color.NRGBA{R: 48, G: 143, B: 82, A: 255}
+			p := paletteFor(w.isDark())
+			w.connectionDot.FillColor = p.online
 			w.connectionDot.Refresh()
 			w.connectionStatus.SetText(fmt.Sprintf("Node %d connected", status.NodeID))
 			w.connectedNodeID = status.NodeID
 			w.ownNodeID = status.NodeID
+			w.updateSignalWidgets(true, false, status.NodeID)
 			if w.application != nil {
 				w.application.Preferences().SetInt(OwnNodeIDPreferenceKey, int(status.NodeID))
 			}
@@ -386,7 +471,6 @@ func connectNode(
 	if node == nil || identity == nil {
 		return nodeapi.Status{}, fmt.Errorf("node connector and identity are required")
 	}
-	// The UI becomes connected only after both node readiness and registration succeed.
 	status, err := node.Status(ctx)
 	if err != nil {
 		return nodeapi.Status{}, err
@@ -403,28 +487,55 @@ func connectNode(
 func (w *Window) refreshContactList() {
 	w.contactList.RemoveAll()
 	if len(w.contacts) == 0 {
-		empty := widget.NewLabel("No contacts")
+		empty := widget.NewLabel("No conversations yet.\nTap Nearby on shared Wi-Fi to add someone.")
+		empty.Wrapping = fyne.TextWrapWord
 		empty.Importance = widget.LowImportance
-		w.contactList.Add(empty)
+		w.contactList.Add(container.NewPadded(empty))
 		w.contactList.Refresh()
 		return
 	}
+	dark := w.isDark()
 	for contactIndex, savedContact := range w.contacts {
 		index := contactIndex
-		contact := savedContact
-		button := newContactHoldButton(savedContact.Name, theme.AccountIcon(), func() {
-			w.selectContact(index)
-		}, func(position fyne.Position) {
-			w.showContactActions(contact, position)
-		})
-		w.contactList.Add(button)
+		peer := savedContact
+		preview, ts := w.contactPreview(peer.Card.UserHash)
+		selected := !w.isMobile && index == w.selected
+		card := newContactCard(
+			peer,
+			preview,
+			ts,
+			selected,
+			dark,
+			func() { w.selectContact(index) },
+			func(position fyne.Position) { w.showContactActions(peer, position) },
+		)
+		w.contactList.Add(card)
 	}
 	w.contactList.Refresh()
 }
 
+func (w *Window) contactPreview(peerHash string) (string, string) {
+	if w.service == nil {
+		return "", ""
+	}
+	messages, err := w.service.Messages(peerHash)
+	if err != nil || len(messages) == 0 {
+		return "", ""
+	}
+	last := messages[len(messages)-1]
+	ts := ""
+	if !last.CreatedAt.IsZero() {
+		ts = last.CreatedAt.Local().Format("15:04")
+	}
+	prefix := ""
+	if last.Direction == history.DirectionOutgoing {
+		prefix = "You: "
+	}
+	return prefix + last.Body, ts
+}
+
 // refreshComposerState updates the live byte counter and enables Send only
-// when a non-empty message fits the LoRa limit. It never warns about length;
-// over-limit input simply cannot be sent.
+// when a non-empty message fits the LoRa limit.
 func (w *Window) refreshComposerState() {
 	if w.composer == nil {
 		return
@@ -444,14 +555,12 @@ func (w *Window) refreshComposerState() {
 }
 
 func (w *Window) focusComposer() {
-	if w.window == nil || w.composer == nil || w.composer.Disabled() {
+	if w.isMobile || w.window == nil || w.composer == nil || w.composer.Disabled() {
 		return
 	}
 	w.window.Canvas().Focus(w.composer)
 }
 
-// directNotConfiguredText explains the missing peer-node launch setting in
-// user terms instead of the internal "direct messenger" wording.
 func directNotConfiguredText() string {
 	return "No peer node set. Relaunch with MESH_DIRECT_PEER_NODE_ID set to the other node's ID (1 or 4)."
 }
@@ -466,7 +575,8 @@ func (w *Window) selectContact(index int) {
 		w.composer.Enable()
 	}
 	w.refreshComposerState()
-	w.status.SetText("")
+	w.setStatus("", false)
+	w.refreshContactList()
 	w.refreshConversationStick()
 	w.focusComposer()
 	if w.isMobile {
@@ -488,48 +598,59 @@ func (w *Window) showMobileContacts() {
 		return
 	}
 	w.showingChat = false
+	w.refreshContactList()
 	w.mobileRoot.Objects = []fyne.CanvasObject{w.contactsPane}
 	w.mobileRoot.Refresh()
 }
 
 func (w *Window) sendCurrent() {
 	if w.selected < 0 || w.selected >= len(w.contacts) {
-		w.status.SetText("Select a contact before sending.")
+		w.setStatus("Select a contact before sending.", true)
 		return
 	}
 	if w.sendInProgress {
 		return
 	}
 	if w.direct == nil {
-		w.status.SetText(directNotConfiguredText())
+		w.setStatus(directNotConfiguredText(), true)
 		return
 	}
 	if w.connectedNodeID == 0 {
-		w.status.SetText("Connect to a node before sending.")
+		w.setStatus("Connect to a MeshNode Wi-Fi before sending.", true)
+		if w.node != nil {
+			w.startNodeConnection(true)
+		}
 		return
 	}
 
 	peer := w.contacts[w.selected]
 	body := w.composer.Text
+	if strings.TrimSpace(body) == "" {
+		return
+	}
 	if len([]byte(body)) > history.MaxMessageBytes {
-		w.status.SetText(fmt.Sprintf(
+		w.setStatus(fmt.Sprintf(
 			"Your message is %d bytes — the LoRa limit is %d bytes. Shorten it and try again.",
-			len([]byte(body)), history.MaxMessageBytes))
+			len([]byte(body)), history.MaxMessageBytes), true)
 		w.refreshComposerState()
 		return
 	}
 	sourceNode := w.connectedNodeID
 	w.sendInProgress = true
 	w.sendButton.Disable()
-	w.composer.Disable()
-	w.status.SetText("Encrypting and submitting message...")
+	// On mobile, never disable the Entry during send — disabling tears down
+	// focus and makes the Android soft keyboard bounce closed and reopen.
+	if !w.isMobile {
+		w.composer.Disable()
+	}
+	w.setStatus("Sending…", true)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), nodeConnectionTimeout)
 		defer cancel()
 		message, err := w.direct.Send(ctx, sourceNode, peer, body)
 		fyne.Do(func() {
 			w.sendInProgress = false
-			if w.selected >= 0 && w.selected < len(w.contacts) {
+			if !w.isMobile && w.selected >= 0 && w.selected < len(w.contacts) {
 				w.composer.Enable()
 			}
 			if message.ID != "" || err == nil {
@@ -537,8 +658,9 @@ func (w *Window) sendCurrent() {
 			}
 			w.refreshComposerState()
 			w.refreshConversationStick()
+			w.refreshContactList()
 			if err != nil {
-				w.status.SetText("Send failed. " + friendlyNodeError(err))
+				w.setStatus("Send failed. "+friendlyNodeError(err), true)
 				if errors.Is(err, chat.ErrPeerNodeUnknown) {
 					w.announcePresenceAsync(sourceNode)
 				} else if isNodeDisconnectError(err) {
@@ -551,7 +673,7 @@ func (w *Window) sendCurrent() {
 				w.focusComposer()
 				return
 			}
-			w.status.SetText("Stored durably on node.")
+			w.setStatus("Stored durably on node.", false)
 			w.focusComposer()
 		})
 	}()
@@ -582,7 +704,7 @@ func (w *Window) checkMessages() {
 	if w.connectedNodeID == 0 && w.node != nil {
 		w.automaticSyncRetryAfter = time.Time{}
 		w.automaticSyncStatus = ""
-		w.status.SetText("Connecting to node...")
+		w.setStatus("Connecting…", true)
 		w.startNodeConnection(true)
 		return
 	}
@@ -595,13 +717,13 @@ func (w *Window) startMessageSync(manual bool) {
 	}
 	if w.direct == nil {
 		if manual {
-			w.status.SetText(directNotConfiguredText())
+			w.setStatus(directNotConfiguredText(), true)
 		}
 		return
 	}
 	if w.connectedNodeID == 0 {
 		if manual {
-			w.status.SetText("Connect to a node before checking messages.")
+			w.setStatus("Connect to a node before checking messages.", true)
 		}
 		return
 	}
@@ -611,7 +733,7 @@ func (w *Window) startMessageSync(manual bool) {
 	w.checkButton.Disable()
 	if manual {
 		w.automaticSyncStatus = ""
-		w.status.SetText("Checking encrypted messages...")
+		w.setStatus("Syncing…", true)
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), nodeConnectionTimeout)
@@ -622,36 +744,40 @@ func (w *Window) startMessageSync(manual bool) {
 			if w.connectedNodeID != 0 && w.direct != nil {
 				w.checkButton.Enable()
 			}
-			w.refreshConversation()
 			if err != nil {
-				// Any sync failure means our session or Wi-Fi AP may have
-				// changed (e.g. switched MeshNodes or node rebooted). Reset
-				// connectedNodeID so the next retry or Sync now re-runs
-				// /v1/status + /v1/register.
 				w.markNodeOffline()
 				if manual {
-					w.status.SetText("Check messages failed. " + friendlyNodeError(err))
+					w.setStatus("Check messages failed. "+friendlyNodeError(err), true)
 					return
 				}
 				w.automaticSyncRetryAfter = time.Now().Add(automaticSyncFailureBackoff)
 				w.automaticSyncStatus = "Automatic sync paused. " + friendlyNodeError(err)
 				if !w.nearbyActive {
-					w.status.SetText(w.automaticSyncStatus)
+					// Stay calm on background retries; Signal Pill shows Offline.
+					w.setStatus(w.automaticSyncStatus, false)
 				}
 				return
 			}
+			if result.Received > 0 || result.DeliveriesConfirmed > 0 || result.OutboxUpdated > 0 {
+				w.refreshConversation()
+			}
 			if result.Received > 0 || result.DeliveriesConfirmed > 0 || result.LocatorsLearned > 0 {
 				w.refreshContactsFromStore()
+				w.refreshContactList()
 			}
 			w.automaticSyncRetryAfter = time.Time{}
 			if w.automaticSyncStatus != "" && w.status.Text == w.automaticSyncStatus {
-				w.status.SetText("")
+				w.setStatus("", false)
 			}
 			w.automaticSyncStatus = ""
 			if manual || syncResultHasActivity(result) {
-				w.status.SetText(formatSyncResult(result))
+				if manual && !syncResultHasActivity(result) {
+					w.setStatus("Up to date.", true)
+				} else {
+					w.setStatus(formatSyncResult(result), manual)
+				}
 			} else if result.LocatorsLearned > 0 && strings.Contains(w.status.Text, "Finding contact's node") {
-				w.status.SetText("Contact's node found. Ready to send.")
+				w.setStatus("Contact's node found. Ready to send.", true)
 			}
 		})
 	}()
@@ -716,10 +842,6 @@ func (w *Window) refreshConversationStick() {
 	w.refreshConversationMode(true)
 }
 
-// refreshConversationMode rebuilds the message list. Unless sticking to the
-// bottom was requested (opening a conversation, or just sending), the current
-// scroll position is preserved so background sync never yanks the view while
-// the user is reading older messages.
 func (w *Window) refreshConversationMode(stickToBottom bool) {
 	wasNearBottom := true
 	var previousOffset fyne.Position
@@ -732,31 +854,34 @@ func (w *Window) refreshConversationMode(stickToBottom bool) {
 		)
 	}
 	w.conversation.RemoveAll()
+	dark := w.isDark()
 	if w.selected < 0 || w.selected >= len(w.contacts) {
+		w.conversation.Add(buildEmptyConversationState("", dark))
 		w.conversation.Refresh()
 		return
 	}
 	messages, err := w.service.Messages(w.contacts[w.selected].Card.UserHash)
 	if err != nil {
-		w.status.SetText(err.Error())
+		w.setStatus(friendlyNodeError(err), true)
 		return
 	}
-	minWidth := float32(messageBubbleMinimumWidth)
+	if len(messages) == 0 {
+		w.conversation.Add(buildEmptyConversationState(w.contacts[w.selected].Name, dark))
+		w.conversation.Refresh()
+		return
+	}
+	maxWidth := float32(messageBubbleMaxWidth)
 	if w.isMobile {
-		minWidth = mobileMessageBubbleMinimumWidth
+		maxWidth = mobileMessageBubbleMaxWidth
 	}
 	currentDay := ""
-	for _, message := range messages {
-		day := message.CreatedAt.Local().Format("2006-01-02")
+	for _, msg := range messages {
+		day := msg.CreatedAt.Local().Format("2006-01-02")
 		if day != currentDay {
 			currentDay = day
-			dayLabel := widget.NewLabelWithStyle(
-				message.CreatedAt.Local().Format("Mon Jan 2, 2006"),
-				fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
-			dayLabel.Importance = widget.LowImportance
-			w.conversation.Add(dayLabel)
+			w.conversation.Add(buildDateChip(msg.CreatedAt.Local().Format("Mon · Jan 2"), dark))
 		}
-		w.conversation.Add(messageBubbleWithMinWidth(message, minWidth))
+		w.conversation.Add(buildChatBubble(msg, maxWidth, dark))
 	}
 	w.conversation.Refresh()
 	if w.conversationView == nil {
@@ -769,34 +894,8 @@ func (w *Window) refreshConversationMode(stickToBottom bool) {
 	}
 }
 
-func messageBubble(message history.Message) fyne.CanvasObject {
-	return messageBubbleWithMinWidth(message, messageBubbleMinimumWidth)
-}
-
-func messageBubbleWithMinWidth(message history.Message, minWidth float32) fyne.CanvasObject {
-	body := widget.NewLabel(message.Body)
-	body.Wrapping = fyne.TextWrapWord
-	state := widget.NewLabel(formatMessageMeta(message))
-
-	backgroundColor := theme.Color(theme.ColorNameButton)
-	strokeColor := theme.Color(theme.ColorNameSeparator)
-	if message.Direction == history.DirectionOutgoing {
-		backgroundColor = theme.Color(theme.ColorNameSelection)
-		strokeColor = backgroundColor
-	}
-	background := canvas.NewRectangle(backgroundColor)
-	background.CornerRadius = 18
-	background.StrokeColor = strokeColor
-	background.StrokeWidth = 1
-	background.SetMinSize(fyne.NewSize(minWidth, 0))
-	bubble := container.NewStack(
-		background,
-		container.NewPadded(container.NewVBox(body, state)),
-	)
-	if message.Direction == history.DirectionOutgoing {
-		return container.NewHBox(layout.NewSpacer(), bubble)
-	}
-	return container.NewHBox(bubble, layout.NewSpacer())
+func messageBubble(msg history.Message) fyne.CanvasObject {
+	return buildChatBubble(msg, messageBubbleMaxWidth, false)
 }
 
 func formatMessageMeta(message history.Message) string {
@@ -855,13 +954,9 @@ func (w *Window) showOwnQR() {
 		return
 	}
 	qrImage := canvas.NewImageFromFile(path)
-	qrImage.FillMode = canvas.ImageFillContain
-	qrImage.SetMinSize(fyne.NewSize(250, 250))
-	caption := widget.NewLabel(fmt.Sprintf("Scan to add me · ID %x", userHash[:4]))
-	caption.Importance = widget.LowImportance
-	content := container.NewVBox(qrImage, caption)
+	content := container.NewPadded(buildQRShowcaseCard(qrImage, fmt.Sprintf("%x", userHash[:4]), w.isDark()))
 	qrDialog := dialog.NewCustomConfirm(
-		"My Contact QR",
+		"My Identity QR",
 		"Save PNG",
 		"Close",
 		content,
@@ -872,7 +967,11 @@ func (w *Window) showOwnQR() {
 		},
 		w.window,
 	)
-	qrDialog.Resize(fyne.NewSize(320, 350))
+	dialogSize := fyne.NewSize(340, 390)
+	if w.isMobile {
+		dialogSize = fyne.NewSize(316, 375)
+	}
+	qrDialog.Resize(dialogSize)
 	qrDialog.Show()
 }
 
@@ -898,7 +997,7 @@ func (w *Window) saveQR(sourcePath, fileName string) {
 			w.showError(closeErr)
 			return
 		}
-		w.status.SetText("Contact QR saved.")
+		w.setStatus("Contact QR saved.", true)
 	}, w.window)
 	save.SetFileName(fileName)
 	save.SetFilter(storage.NewExtensionFileFilter([]string{".png"}))
@@ -906,6 +1005,7 @@ func (w *Window) saveQR(sourcePath, fileName string) {
 }
 
 func (w *Window) showError(err error) {
-	w.status.SetText(err.Error())
-	dialog.ShowError(err, w.window)
+	friendly := friendlyNodeError(err)
+	w.setStatus(friendly, true)
+	dialog.ShowError(errors.New(friendly), w.window)
 }

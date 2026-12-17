@@ -1,9 +1,6 @@
 package gui
 
-import (
-	"fmt"
-	"strings"
-)
+import "strings"
 
 // friendlyNodeError converts raw node/network errors into short, actionable
 // text for the status line. It deliberately hides URLs, HTTP internals, and
@@ -25,41 +22,39 @@ func friendlyNodeError(err error) string {
 		strings.Contains(lower, "awaiting headers") ||
 		strings.Contains(lower, "i/o timeout") ||
 		strings.Contains(lower, "timed out"):
-		return "Node not responding. Join a MeshNode Wi-Fi access point, then tap Sync now."
+		return "Join a MeshNode Wi-Fi network, then tap Offline to connect."
 	case strings.Contains(lower, "connection refused") ||
 		strings.Contains(lower, "actively refused") ||
 		strings.Contains(lower, "no connection could be made"):
-		return "No node answered on this Wi-Fi. Join a MeshNode access point, then tap Sync now."
+		return "No node answered on this Wi-Fi. Join MeshNode Wi-Fi and tap Offline."
 	case strings.Contains(lower, "no route to host") ||
 		strings.Contains(lower, "network is unreachable"):
-		return "Can't reach the node on this network. Join MeshNode Wi-Fi, then tap Sync now."
+		return "Join MeshNode Wi-Fi, then tap Offline to connect."
 	case strings.Contains(lower, "no such host"):
-		return "Node address not found on this network. Join MeshNode Wi-Fi, then tap Sync now."
+		return "Join MeshNode Wi-Fi, then tap Offline to connect."
 	case strings.Contains(lower, "unauthorized") ||
 		strings.Contains(lower, "401") ||
 		strings.Contains(lower, "not registered"):
-		return "Node session expired. Tap Sync now to reconnect."
+		return "Reconnecting to your MeshNode…"
 	case strings.Contains(lower, "registry_full") ||
 		strings.Contains(lower, "503"):
-		return "This node is full right now. Try another MeshNode access point."
+		return "This node is full right now. Try another MeshNode Wi-Fi."
 	case strings.Contains(lower, "radio is unavailable") ||
 		strings.Contains(lower, "radio unavailable"):
-		return "Node radio unavailable. Reconnect the node, then tap Sync now."
+		return "Node radio isn't ready yet. Wait a moment and tap to retry."
 	case strings.Contains(lower, "peer node unknown"):
 		return "Finding contact's node over LoRa… Make sure they are connected to their MeshNode, then try again."
 	case strings.Contains(lower, "queue_full"):
-		return "Node queue is full. Wait a moment, then tap Sync now."
+		return "Node queue is full. Wait a moment and try again."
 	case strings.Contains(lower, "192.168.4.1") ||
 		strings.Contains(lower, "http://") ||
 		strings.Contains(lower, "dial tcp") ||
 		strings.Contains(lower, "context canceled"):
-		return "Node connection failed. Confirm you're joined to MeshNode Wi-Fi, then tap Sync now."
+		return "Join MeshNode Wi-Fi, then tap Offline to connect."
 	default:
-		// Keep short local/state errors (validation, limits) verbatim, but
-		// never dump a long technical string into the status line.
 		if len(message) <= 90 && !strings.Contains(message, "://") {
 			return message
 		}
-		return fmt.Sprintf("Node connection failed. Join MeshNode Wi-Fi, then tap Sync now.")
+		return "Join MeshNode Wi-Fi, then tap Offline to connect."
 	}
 }

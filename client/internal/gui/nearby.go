@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
@@ -21,7 +22,22 @@ import (
 const nearbyWindowDuration = 2 * time.Minute
 
 func (w *Window) nearbyLabel() string {
-	return filepath.Base(filepath.Clean(w.profileDirectory))
+	base := filepath.Base(filepath.Clean(w.profileDirectory))
+	if base == "" || base == "." || base == "profile" {
+		return "Mesh user"
+	}
+	return base
+}
+
+func validatePairingContactName(raw string) (string, string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "Enter a contact name (at least 1 character)."
+	}
+	if len([]rune(trimmed)) > 64 {
+		return "", "Name must be 64 characters or fewer."
+	}
+	return trimmed, ""
 }
 
 // toggleNearby starts or stops Wi-Fi Nearby pairing. It deliberately does
@@ -177,13 +193,15 @@ func (w *Window) showNearbyDialog() {
 	w.nearbyPeerStatus.Wrapping = fyne.TextWrapWord
 	w.nearbyPeerList = container.NewVBox()
 	listScroll := container.NewVScroll(w.nearbyPeerList)
-	listHeight := float32(260)
-	dialogSize := fyne.NewSize(460, 380)
+	listWidth := float32(340)
+	listHeight := float32(220)
+	dialogSize := fyne.NewSize(400, 330)
 	if w.isMobile {
-		listHeight = 150
-		dialogSize = fyne.NewSize(370, 270)
+		listWidth = 280
+		listHeight = 160
+		dialogSize = fyne.NewSize(330, 270)
 	}
-	listScroll.SetMinSize(fyne.NewSize(430, listHeight))
+	listScroll.SetMinSize(fyne.NewSize(listWidth, listHeight))
 	content := container.NewPadded(container.NewVBox(
 		w.nearbyPeerStatus,
 		listScroll,
@@ -241,10 +259,14 @@ func (w *Window) refreshNearbyPeerList() {
 	}
 	w.nearbyPeerList.RemoveAll()
 	if len(w.nearbyPeers) == 0 {
-		heading := widget.NewLabelWithStyle("No nearby users yet", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-		w.nearbyPeerList.Add(heading)
+		heading := widget.NewLabelWithStyle("No nearby users yet", fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
+		hint := widget.NewLabel("Keep both devices on the same Wi-Fi or hotspot and open Nearby on both.")
+		hint.Wrapping = fyne.TextWrapWord
+		hint.Alignment = fyne.TextAlignCenter
+		hint.Importance = widget.LowImportance
+		w.nearbyPeerList.Add(container.NewPadded(container.NewVBox(heading, hint)))
 		if w.nearbyPeerStatus != nil {
-			w.nearbyPeerStatus.SetText("Searching…")
+			w.nearbyPeerStatus.SetText("Searching on Wi-Fi…")
 		}
 	} else {
 		instances := make([]string, 0, len(w.nearbyPeers))
@@ -252,34 +274,36 @@ func (w *Window) refreshNearbyPeerList() {
 			instances = append(instances, instance)
 		}
 		sort.Strings(instances)
+		dark := w.isDark()
 		for _, instance := range instances {
 			peer := w.nearbyPeers[instance]
 			name := peer.Label
 			if name == "" {
 				name = "Nearby user"
 			}
-			nameLabel := widget.NewLabelWithStyle(name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-			idLabel := widget.NewLabel(fmt.Sprintf("ID %s…", peer.ShortID))
-			idLabel.Importance = widget.LowImportance
-			rowLabel := container.NewVBox(nameLabel, idLabel)
-			sendButton := widget.NewButton("Send request", func() {
+			sendButton := widget.NewButton("Connect", func() {
 				w.requestNearbyPeer(peer)
 			})
+			sendButton.Importance = widget.HighImportance
 			for _, saved := range w.contacts {
 				if len(saved.Card.UserHash) >= len(peer.ShortID) &&
 					saved.Card.UserHash[:len(peer.ShortID)] == peer.ShortID {
 					sendButton.SetText("Saved")
+					sendButton.Importance = widget.LowImportance
 					sendButton.Disable()
 					break
 				}
 			}
-			row := container.NewBorder(nil, nil, nil, sendButton, rowLabel)
-			w.nearbyPeerList.Add(container.NewVBox(row, widget.NewSeparator()))
+			w.nearbyPeerList.Add(buildNearbyPeerCard(name, peer.ShortID, sendButton, dark))
 		}
 	}
 	w.nearbyPeerList.Refresh()
 	if w.nearbyPeerStatus != nil && len(w.nearbyPeers) > 0 {
-		w.nearbyPeerStatus.SetText(fmt.Sprintf("%d nearby user(s) found", len(w.nearbyPeers)))
+		if len(w.nearbyPeers) == 1 {
+			w.nearbyPeerStatus.SetText("1 nearby user found")
+		} else {
+			w.nearbyPeerStatus.SetText(fmt.Sprintf("%d nearby users found", len(w.nearbyPeers)))
+		}
 	}
 }
 
@@ -334,26 +358,40 @@ func (w *Window) showIncomingNearbyRequest(session *discovery.LANSession, event 
 	if name == "" {
 		name = "Nearby user"
 	}
-	dialog.NewConfirm(
-		"Nearby Wi-Fi request",
-		fmt.Sprintf(
-			"%s wants to exchange contact keys over Wi-Fi.\n\nContact ID %s\n\nAccepting sends your public key back. Only accept people you expect.",
-			name, peer.Card.UserHash,
-		),
+	shortID := peer.Card.UserHash
+	if len(shortID) > 8 {
+		shortID = shortID[:8]
+	}
+	msg := widget.NewLabel(fmt.Sprintf(
+		"%s (ID %s) wants to exchange public keys over Wi-Fi.\n\nOnly accept people you expect.",
+		name, shortID,
+	))
+	msg.Wrapping = fyne.TextWrapWord
+	reqDialog := dialog.NewCustomConfirm(
+		"Pairing request",
+		"Accept",
+		"Decline",
+		container.NewPadded(msg),
 		func(accepted bool) {
 			if !accepted {
 				_ = session.Respond(event.RequestID, false)
-				w.status.SetText("Nearby Wi-Fi request rejected.")
+				w.setStatus("Nearby request declined.", true)
 				return
 			}
 			if err := session.Respond(event.RequestID, true); err != nil {
-				w.status.SetText("Nearby Wi-Fi request failed: " + err.Error())
+				w.setStatus("Nearby request failed.", true)
 				return
 			}
-			w.showPairingCodeDialogExchange(peer, "You accepted this pairing request")
+			w.showPairingCodeDialogExchange(peer, "Compare this code with "+name)
 		},
 		w.window,
-	).Show()
+	)
+	if w.isMobile {
+		reqDialog.Resize(fyne.NewSize(316, 220))
+	} else {
+		reqDialog.Resize(fyne.NewSize(380, 220))
+	}
+	reqDialog.Show()
 }
 
 func (w *Window) alreadyContact(userHash string) bool {
@@ -378,53 +416,105 @@ func (w *Window) showPairingCodeDialogExchange(peer discovery.ExchangePeer, intr
 	code := discovery.VerificationCode(ownPublicKey, peerPublicKey, w.nearbyNonce, peer.Nonce)
 
 	nameEntry := widget.NewEntry()
-	if peer.Label != "" {
-		nameEntry.SetText(peer.Label)
-	} else {
-		nameEntry.SetText("Nearby contact")
-	}
+	nameEntry.SetPlaceHolder("Contact name")
 	peerName := peer.Label
-	if peerName == "" {
+	if peerName == "" || peerName == "profile" {
 		peerName = "Nearby user"
 	}
-	codeLabel := widget.NewLabelWithStyle(code, fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
-	content := container.NewVBox(
-		widget.NewLabel(fmt.Sprintf("%s (%s) — compare this code with them before confirming.", intro, peerName)),
-		codeLabel,
-		widget.NewLabel(fmt.Sprintf("Contact ID %s", card.UserHash)),
-	)
-	form := dialog.NewForm(
-		"Verify pairing code",
-		"Confirm & Save",
-		"Cancel",
-		[]*widget.FormItem{
-			widget.NewFormItem("Code", content),
-			widget.NewFormItem("Name", nameEntry),
-		},
-		func(confirmed bool) {
-			if !confirmed {
-				w.status.SetText("Nearby pairing cancelled. The contact was not saved on this device.")
+	shortID := card.UserHash
+	if len(shortID) > 8 {
+		shortID = shortID[:8]
+	}
+
+	introLabel := widget.NewLabel(fmt.Sprintf("Confirm both screens show the same code for %s:", peerName))
+	introLabel.Wrapping = fyne.TextWrapWord
+	introLabel.Alignment = fyne.TextAlignCenter
+
+	idLabel := widget.NewLabel("ID " + shortID)
+	idLabel.Importance = widget.LowImportance
+	idLabel.Alignment = fyne.TextAlignCenter
+
+	nameTitle := widget.NewLabelWithStyle("Save contact as", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+
+	p := paletteFor(w.isDark())
+	errorBg := canvas.NewRectangle(p.offlineSoft)
+	errorBg.CornerRadius = 10
+	errorBg.StrokeColor = p.danger
+	errorBg.StrokeWidth = 1
+	errorText := canvas.NewText("", p.danger)
+	errorText.TextSize = 11.5
+	errorText.TextStyle = fyne.TextStyle{Bold: true}
+	errorBanner := container.New(&centeredInsetLayout{pad: 8}, errorBg, errorText)
+	errorBanner.Hide()
+
+	showInlineError := func(msg string) {
+		errorText.Text = msg
+		errorText.Refresh()
+		errorBanner.Show()
+	}
+
+	nameEntry.OnChanged = func(text string) {
+		if _, errMsg := validatePairingContactName(text); errMsg == "" {
+			errorBanner.Hide()
+		}
+	}
+
+	var confirmDialog dialog.Dialog
+	trySave := func() {
+		validName, errMsg := validatePairingContactName(nameEntry.Text)
+		if errMsg != "" {
+			showInlineError(errMsg)
+			return
+		}
+		imported, err := w.service.AddContactCard(card, validName)
+		if err != nil {
+			showInlineError(friendlyNodeError(err))
+			return
+		}
+		if peer.NodeID > 0 {
+			if err := w.service.SetContactNode(card.UserHash, peer.NodeID); err != nil {
+				showInlineError(friendlyNodeError(err))
 				return
 			}
-			imported, err := w.service.AddContactCard(card, nameEntry.Text)
-			if err != nil {
-				w.showError(err)
-				return
-			}
-			if peer.NodeID > 0 {
-				if err := w.service.SetContactNode(card.UserHash, peer.NodeID); err != nil {
-					w.showError(err)
-					return
-				}
-			}
-			if err := w.reloadContacts(imported.Card.UserHash); err != nil {
-				w.showError(err)
-				return
-			}
-			w.stopNearbyFromUI(fmt.Sprintf("%s was added by Nearby Wi-Fi.", imported.Name))
-		},
-		w.window,
-	)
-	form.Resize(fyne.NewSize(460, 300))
-	form.Show()
+		}
+		if err := w.reloadContacts(imported.Card.UserHash); err != nil {
+			showInlineError(friendlyNodeError(err))
+			return
+		}
+		if confirmDialog != nil {
+			confirmDialog.Hide()
+		}
+		w.stopNearbyFromUI(fmt.Sprintf("%s added.", imported.Name))
+	}
+	nameEntry.OnSubmitted = func(string) { trySave() }
+
+	cancelBtn := widget.NewButton("Cancel", func() {
+		if confirmDialog != nil {
+			confirmDialog.Hide()
+		}
+		w.setStatus("Nearby pairing cancelled.", true)
+	})
+	saveBtn := widget.NewButton("Confirm & Save", trySave)
+	saveBtn.Importance = widget.HighImportance
+	actions := container.NewGridWithColumns(2, cancelBtn, saveBtn)
+
+	content := container.NewPadded(container.NewVBox(
+		introLabel,
+		container.NewCenter(buildPairingCodeCard(code, w.isDark())),
+		idLabel,
+		widget.NewSeparator(),
+		nameTitle,
+		nameEntry,
+		errorBanner,
+		actions,
+	))
+	confirmDialog = dialog.NewCustomWithoutButtons("Verify pairing code", content, w.window)
+	dialogW := float32(390)
+	dialogH := float32(395)
+	if w.isMobile {
+		dialogW = 316
+		dialogH = 385
+	}
+	confirmDialog.Resize(fyne.NewSize(dialogW, dialogH))
+	confirmDialog.Show()
 }

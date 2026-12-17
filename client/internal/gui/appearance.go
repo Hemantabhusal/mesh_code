@@ -16,92 +16,172 @@ const (
 	appearanceDark  appearanceMode = "dark"
 )
 
-// fixedVariantTheme keeps the standard Fyne theme while overriding only its
-// light/dark color variant, plus a restrained premium palette: deep
-// charcoal surfaces with a single teal accent in dark mode, and soft
-// off-white surfaces with a deep-teal accent in light mode. Everything else
-// (fonts, padding, icons) stays the platform default.
+// palette holds our semantic surface, bubble, and signal colors so every
+// custom widget (dot matrix, signal pill, contact cards, chat bubbles) stays
+// visually coherent in both Studio Paper (light) and Obsidian Dot (dark) modes.
+type uiPalette struct {
+	canvasBg        color.NRGBA
+	surfaceBg       color.NRGBA
+	surfaceElevated color.NRGBA
+	surfaceSelected color.NRGBA
+	border          color.NRGBA
+	borderAccent    color.NRGBA
+	dotColor        color.NRGBA
+	textPrimary     color.NRGBA
+	textSecondary   color.NRGBA
+	accent          color.NRGBA
+	accentSoft      color.NRGBA
+	outBubbleBg     color.NRGBA
+	outBubbleBorder color.NRGBA
+	outBubbleText   color.NRGBA
+	outBubbleMeta   color.NRGBA
+	inBubbleBg      color.NRGBA
+	inBubbleBorder  color.NRGBA
+	inBubbleText    color.NRGBA
+	inBubbleMeta    color.NRGBA
+	online          color.NRGBA
+	onlineSoft      color.NRGBA
+	offline         color.NRGBA
+	offlineSoft     color.NRGBA
+	warning         color.NRGBA
+	danger          color.NRGBA
+}
+
+func paletteFor(dark bool) uiPalette {
+	if dark {
+		return uiPalette{
+			canvasBg:        color.NRGBA{R: 10, G: 13, B: 18, A: 255},
+			surfaceBg:       color.NRGBA{R: 16, G: 21, B: 29, A: 255},
+			surfaceElevated: color.NRGBA{R: 22, G: 29, B: 40, A: 255},
+			surfaceSelected: color.NRGBA{R: 17, G: 44, B: 46, A: 255},
+			border:          color.NRGBA{R: 36, G: 46, B: 62, A: 255},
+			borderAccent:    color.NRGBA{R: 45, G: 212, B: 191, A: 140},
+			dotColor:        color.NRGBA{R: 148, G: 163, B: 184, A: 40},
+			textPrimary:     color.NRGBA{R: 243, G: 246, B: 250, A: 255},
+			textSecondary:   color.NRGBA{R: 142, G: 156, B: 174, A: 255},
+			accent:          color.NRGBA{R: 15, G: 157, B: 142, A: 255},
+			accentSoft:      color.NRGBA{R: 19, G: 56, B: 58, A: 255},
+			outBubbleBg:     color.NRGBA{R: 15, G: 82, B: 78, A: 255},
+			outBubbleBorder: color.NRGBA{R: 45, G: 212, B: 191, A: 90},
+			outBubbleText:   color.NRGBA{R: 242, G: 253, B: 251, A: 255},
+			outBubbleMeta:   color.NRGBA{R: 167, G: 235, B: 226, A: 255},
+			inBubbleBg:      color.NRGBA{R: 22, G: 29, B: 40, A: 255},
+			inBubbleBorder:  color.NRGBA{R: 42, G: 54, B: 72, A: 255},
+			inBubbleText:    color.NRGBA{R: 240, G: 244, B: 249, A: 255},
+			inBubbleMeta:    color.NRGBA{R: 142, G: 156, B: 174, A: 255},
+			online:          color.NRGBA{R: 52, G: 211, B: 153, A: 255},
+			onlineSoft:      color.NRGBA{R: 16, G: 54, B: 43, A: 255},
+			offline:         color.NRGBA{R: 248, G: 113, B: 113, A: 255},
+			offlineSoft:     color.NRGBA{R: 44, G: 25, B: 30, A: 255},
+			warning:         color.NRGBA{R: 251, G: 191, B: 36, A: 255},
+			danger:          color.NRGBA{R: 248, G: 113, B: 113, A: 255},
+		}
+	}
+	return uiPalette{
+		canvasBg:        color.NRGBA{R: 245, G: 247, B: 250, A: 255},
+		surfaceBg:       color.NRGBA{R: 255, G: 255, B: 255, A: 255},
+		surfaceElevated: color.NRGBA{R: 255, G: 255, B: 255, A: 255},
+		surfaceSelected: color.NRGBA{R: 228, G: 248, B: 245, A: 255},
+		border:          color.NRGBA{R: 224, G: 230, B: 238, A: 255},
+		borderAccent:    color.NRGBA{R: 13, G: 148, B: 136, A: 140},
+		dotColor:        color.NRGBA{R: 15, G: 23, B: 42, A: 26},
+		textPrimary:     color.NRGBA{R: 15, G: 23, B: 42, A: 255},
+		textSecondary:   color.NRGBA{R: 100, G: 116, B: 139, A: 255},
+		accent:          color.NRGBA{R: 13, G: 148, B: 136, A: 255},
+		accentSoft:      color.NRGBA{R: 220, G: 247, B: 243, A: 255},
+		outBubbleBg:     color.NRGBA{R: 15, G: 118, B: 110, A: 255},
+		outBubbleBorder: color.NRGBA{R: 13, G: 148, B: 136, A: 255},
+		outBubbleText:   color.NRGBA{R: 255, G: 255, B: 255, A: 255},
+		outBubbleMeta:   color.NRGBA{R: 204, G: 243, B: 238, A: 255},
+		inBubbleBg:      color.NRGBA{R: 255, G: 255, B: 255, A: 255},
+		inBubbleBorder:  color.NRGBA{R: 222, G: 228, B: 237, A: 255},
+		inBubbleText:    color.NRGBA{R: 15, G: 23, B: 42, A: 255},
+		inBubbleMeta:    color.NRGBA{R: 100, G: 116, B: 139, A: 255},
+		online:          color.NRGBA{R: 5, G: 150, B: 105, A: 255},
+		onlineSoft:      color.NRGBA{R: 220, G: 250, B: 239, A: 255},
+		offline:         color.NRGBA{R: 220, G: 38, B: 38, A: 255},
+		offlineSoft:     color.NRGBA{R: 254, G: 242, B: 242, A: 255},
+		warning:         color.NRGBA{R: 180, G: 83, B: 9, A: 255},
+		danger:          color.NRGBA{R: 220, G: 38, B: 38, A: 255},
+	}
+}
+
+// fixedVariantTheme keeps the standard Fyne theme while overriding its color
+// palette and balanced cross-DPI spacing for both Studio Paper (light) and
+// Obsidian Dot (dark) modes.
 type fixedVariantTheme struct {
 	fyne.Theme
 	variant fyne.ThemeVariant
 }
 
 func premiumColor(name fyne.ThemeColorName, dark bool) (color.Color, bool) {
+	p := paletteFor(dark)
 	if dark {
 		switch name {
 		case theme.ColorNameBackground:
-			return color.NRGBA{R: 11, G: 15, B: 20, A: 255}, true
+			return p.canvasBg, true
 		case theme.ColorNameForeground:
-			return color.NRGBA{R: 244, G: 246, B: 249, A: 255}, true
+			return p.textPrimary, true
 		case theme.ColorNamePlaceHolder:
-			return color.NRGBA{R: 132, G: 148, B: 167, A: 255}, true
+			return p.textSecondary, true
 		case theme.ColorNameDisabled:
-			// Secondary text (also used for disabled controls) must stay
-			// readable on the charcoal background — the Fyne default is
-			// near-black and effectively hides low-importance labels.
-			return color.NRGBA{R: 138, G: 151, B: 165, A: 255}, true
+			return p.textSecondary, true
 		case theme.ColorNamePrimary, theme.ColorNameFocus, theme.ColorNameHyperlink:
-			return color.NRGBA{R: 45, G: 212, B: 191, A: 255}, true
+			return p.accent, true
 		case theme.ColorNameSelection:
-			return color.NRGBA{R: 15, G: 61, B: 58, A: 255}, true
+			return p.outBubbleBg, true
 		case theme.ColorNameButton:
-			return color.NRGBA{R: 21, G: 28, B: 38, A: 255}, true
+			return p.surfaceElevated, true
 		case theme.ColorNameDisabledButton:
-			return color.NRGBA{R: 26, G: 34, B: 46, A: 255}, true
+			return p.surfaceBg, true
 		case theme.ColorNameInputBackground:
-			return color.NRGBA{R: 18, G: 25, B: 34, A: 255}, true
+			return p.surfaceBg, true
 		case theme.ColorNameInputBorder:
-			return color.NRGBA{R: 38, G: 50, B: 66, A: 255}, true
+			return p.border, true
 		case theme.ColorNameSeparator:
-			return color.NRGBA{R: 31, G: 41, B: 55, A: 255}, true
-		case theme.ColorNameOverlayBackground:
-			return color.NRGBA{R: 19, G: 26, B: 36, A: 255}, true
-		case theme.ColorNameMenuBackground:
-			return color.NRGBA{R: 19, G: 26, B: 36, A: 255}, true
+			return p.border, true
+		case theme.ColorNameOverlayBackground, theme.ColorNameMenuBackground:
+			return p.surfaceElevated, true
 		case theme.ColorNameSuccess:
-			return color.NRGBA{R: 52, G: 211, B: 153, A: 255}, true
+			return p.online, true
 		case theme.ColorNameWarning:
-			return color.NRGBA{R: 251, G: 191, B: 36, A: 255}, true
+			return p.warning, true
 		case theme.ColorNameError:
-			return color.NRGBA{R: 248, G: 113, B: 113, A: 255}, true
+			return p.danger, true
 		}
 		return nil, false
 	}
 	switch name {
 	case theme.ColorNameBackground:
-		return color.NRGBA{R: 246, G: 247, B: 249, A: 255}, true
+		return p.canvasBg, true
 	case theme.ColorNameForeground:
-		return color.NRGBA{R: 16, G: 24, B: 40, A: 255}, true
+		return p.textPrimary, true
 	case theme.ColorNamePlaceHolder:
-		return color.NRGBA{R: 102, G: 112, B: 133, A: 255}, true
+		return p.textSecondary, true
 	case theme.ColorNameDisabled:
-		// Secondary text must remain readable on the off-white background;
-		// the Fyne default light disabled colour is almost white.
-		return color.NRGBA{R: 91, G: 107, B: 127, A: 255}, true
+		return p.textSecondary, true
 	case theme.ColorNamePrimary, theme.ColorNameFocus, theme.ColorNameHyperlink:
-		return color.NRGBA{R: 15, G: 118, B: 110, A: 255}, true
+		return p.accent, true
 	case theme.ColorNameSelection:
-		return color.NRGBA{R: 217, G: 245, B: 240, A: 255}, true
+		return p.surfaceSelected, true
 	case theme.ColorNameButton:
-		return color.NRGBA{R: 255, G: 255, B: 255, A: 255}, true
+		return p.surfaceBg, true
 	case theme.ColorNameDisabledButton:
-		return color.NRGBA{R: 234, G: 236, B: 240, A: 255}, true
+		return color.NRGBA{R: 235, G: 239, B: 245, A: 255}, true
 	case theme.ColorNameInputBackground:
-		return color.NRGBA{R: 255, G: 255, B: 255, A: 255}, true
+		return p.surfaceBg, true
 	case theme.ColorNameInputBorder:
-		return color.NRGBA{R: 208, G: 213, B: 221, A: 255}, true
+		return p.border, true
 	case theme.ColorNameSeparator:
-		return color.NRGBA{R: 228, G: 231, B: 236, A: 255}, true
-	case theme.ColorNameOverlayBackground:
-		return color.NRGBA{R: 255, G: 255, B: 255, A: 255}, true
-	case theme.ColorNameMenuBackground:
-		return color.NRGBA{R: 255, G: 255, B: 255, A: 255}, true
+		return p.border, true
+	case theme.ColorNameOverlayBackground, theme.ColorNameMenuBackground:
+		return p.surfaceBg, true
 	case theme.ColorNameSuccess:
-		return color.NRGBA{R: 6, G: 118, B: 71, A: 255}, true
+		return p.online, true
 	case theme.ColorNameWarning:
-		return color.NRGBA{R: 181, G: 71, B: 8, A: 255}, true
+		return p.warning, true
 	case theme.ColorNameError:
-		return color.NRGBA{R: 217, G: 45, B: 32, A: 255}, true
+		return p.danger, true
 	}
 	return nil, false
 }
@@ -116,16 +196,28 @@ func (t *fixedVariantTheme) Color(
 	return t.Theme.Color(name, t.variant)
 }
 
-// Size gives the whole app a slightly airier, more deliberate rhythm than
-// the Fyne defaults without touching fonts or widget behaviour.
+// Size provides a compact, balanced scale that stays consistent across 100%
+// Linux and 125–150% Windows laptop displays as well as high-DPI phones.
 func (t *fixedVariantTheme) Size(name fyne.ThemeSizeName) float32 {
 	switch name {
 	case theme.SizeNamePadding:
-		return 6
+		return 5
 	case theme.SizeNameInnerPadding:
-		return 10
+		return 8
 	case theme.SizeNameLineSpacing:
-		return 6
+		return 4
+	case theme.SizeNameText:
+		return 13.5
+	case theme.SizeNameSubHeadingText:
+		return 15.5
+	case theme.SizeNameHeadingText:
+		return 19
+	case theme.SizeNameCaptionText:
+		return 11
+	case theme.SizeNameInputRadius:
+		return 12
+	case theme.SizeNameSelectionRadius:
+		return 12
 	case theme.SizeNameSeparatorThickness:
 		return 1
 	default:
@@ -142,10 +234,12 @@ func restoreAppearance(application fyne.App) appearanceMode {
 		applyAppearance(application, saved, false)
 		return saved
 	}
+	mode := appearanceLight
 	if application.Settings().ThemeVariant() == theme.VariantDark {
-		return appearanceDark
+		mode = appearanceDark
 	}
-	return appearanceLight
+	applyAppearance(application, mode, false)
+	return mode
 }
 
 func applyAppearance(application fyne.App, mode appearanceMode, persist bool) {
@@ -165,6 +259,10 @@ func applyAppearance(application fyne.App, mode appearanceMode, persist bool) {
 	}
 }
 
+func (w *Window) isDark() bool {
+	return w != nil && w.appearance == appearanceDark
+}
+
 func (w *Window) toggleAppearance() {
 	next := appearanceDark
 	if w.appearance == appearanceDark {
@@ -172,7 +270,34 @@ func (w *Window) toggleAppearance() {
 	}
 	applyAppearance(w.application, next, true)
 	w.appearance = next
-	// Message bubbles use canvas colors resolved at creation time.
+	if w.appearanceButton != nil {
+		w.appearanceButton.SetIcon(themeToggleIcon(next == appearanceDark))
+	}
+	if w.dotBackdrop != nil {
+		w.dotBackdrop.SetDark(next == appearanceDark)
+	}
+	if w.contactsBackdrop != nil {
+		w.contactsBackdrop.SetDark(next == appearanceDark)
+	}
+	if w.sidebarBg != nil {
+		w.sidebarBg.FillColor = paletteFor(next == appearanceDark).surfaceBg
+		w.sidebarBg.Refresh()
+	}
+	if w.signalPill != nil {
+		w.signalPill.SetDark(next == appearanceDark)
+	}
+	if w.chatSignalPill != nil {
+		w.chatSignalPill.SetDark(next == appearanceDark)
+	}
+	if w.brandDot != nil {
+		w.brandDot.SetColor(paletteFor(next == appearanceDark).accent)
+	}
+	if w.sendButton != nil {
+		w.sendButton.SetDark(next == appearanceDark)
+	}
+	if w.contactList != nil {
+		w.refreshContactList()
+	}
 	if w.conversation != nil {
 		w.refreshConversation()
 	}
