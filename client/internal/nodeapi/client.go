@@ -86,7 +86,14 @@ func New(baseURL string, httpClient *http.Client) (*Client, error) {
 		return nil, fmt.Errorf("invalid node URL %q", baseURL)
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultRequestTimeout}
+		// Each Heltec AP uses 192.168.4.1; disable keep-alives so switching
+		// between MeshNode APs never reuses a dead TCP socket to the old node.
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.DisableKeepAlives = true
+		httpClient = &http.Client{
+			Timeout:   defaultRequestTimeout,
+			Transport: transport,
+		}
 	}
 	return &Client{
 		baseURL:    strings.TrimRight(parsed.String(), "/"),

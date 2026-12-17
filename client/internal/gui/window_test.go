@@ -49,8 +49,24 @@ type fakeDirectMessenger struct {
 	syncError   error
 	syncCalls   int
 	syncNode    uint16
-	syncStarted chan struct{}
-	syncRelease chan struct{}
+	syncStarted    chan struct{}
+	syncRelease    chan struct{}
+	announceCalls  int
+	announceNode   uint16
+}
+
+func (f *fakeDirectMessenger) AnnouncePresence(_ context.Context, localNode uint16) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.announceCalls++
+	f.announceNode = localNode
+	return nil
+}
+
+func (f *fakeDirectMessenger) announceSnapshot() (int, uint16) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.announceCalls, f.announceNode
 }
 
 func (f *fakeDirectMessenger) Send(
@@ -945,6 +961,81 @@ func TestAutomaticSyncErrorDoesNotOverwriteStatusWhileNearbyActive(t *testing.T)
 
 	if view.status.Text != "Request sent to Peer. Waiting for them to accept…" {
 		t.Fatalf("status = %q, want Nearby status preserved while Nearby is active", view.status.Text)
+	}
+}
+
+func TestWindowReconnectsToNewNodeAfterSyncFailure(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+	node := &fakeNodeConnector{
+		status: nodeapi.Status{
+			APIVersion: nodeapi.APIVersion,
+			NodeID:     3,
+			RadioReady: true,
+		},
+	}
+	direct := &fakeDirectMessenger{
+		syncError: errors.New("node returned HTTP 401: unauthorized"),
+	}
+	view.node = node
+	view.direct = direct
+	view.connectedNodeID = 2
+
+	// Sync fails (simulating switching Wi-Fi from MeshNode-2 to MeshNode-3).
+	view.startMessageSync(false)
+	waitForGUI(t, func() bool { return !view.syncInProgress && view.connectedNodeID == 0 })
+	if view.checkButton.Disabled() {
+		t.Fatal("Sync now button was disabled after disconnect, blocking manual reconnect")
+	}
+
+	// Clearing sync error and tapping Sync now immediately reconnects to Node 3,
+	// announces presence over LoRa, and syncs against Node 3.
+	direct.mu.Lock()
+	direct.syncError = nil
+	direct.mu.Unlock()
+
+	view.checkMessages()
+	waitForGUI(t, func() bool {
+		calls, announceNode := direct.announceSnapshot()
+		_, syncNode := direct.syncSnapshot()
+		return view.connectedNodeID == 3 && calls == 1 && announceNode == 3 && syncNode == 3
+	})
+}
+
+func TestWindowRefreshesContactLocatorAfterSync(t *testing.T) {
+	view, service, cleanup := newWindowWithContact(t)
+	defer cleanup()
+	view.selectContact(0)
+	peerHash := view.contacts[0].Card.UserHash
+	if view.contacts[0].NodeID != 0 {
+		t.Fatalf("initial contact NodeID = %d, want 0", view.contacts[0].NodeID)
+	}
+	if err := service.SetContactNode(peerHash, 3); err != nil {
+		t.Fatalf("SetContactNode() error = %v", err)
+	}
+	direct := &fakeDirectMessenger{
+		syncResult: chat.SyncResult{LocatorsLearned: 1},
+	}
+	view.direct = direct
+	view.connectedNodeID = 2
+	view.status.SetText("Send failed. Finding contact's node over LoRa…")
+
+	view.startMessageSync(false)
+	waitForGUI(t, func() bool {
+		return !view.syncInProgress && view.contacts[0].NodeID == 3
+	})
+	if view.selected != 0 {
+		t.Fatalf("selected index = %d, want 0 preserved", view.selected)
+	}
+	if view.status.Text != "Contact's node found. Ready to send." {
+		t.Fatalf("status = %q, want ready-to-send status", view.status.Text)
+	}
+}
+
+func TestFriendlyNodeErrorMapsUnknownPeerNode(t *testing.T) {
+	got := friendlyNodeError(chat.ErrPeerNodeUnknown)
+	if !strings.Contains(got, "LoRa") || !strings.Contains(got, "MeshNode") {
+		t.Fatalf("friendlyNodeError(ErrPeerNodeUnknown) = %q, want actionable LoRa discovery guidance", got)
 	}
 }
 

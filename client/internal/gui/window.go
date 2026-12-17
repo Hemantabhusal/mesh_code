@@ -2,10 +2,13 @@ package gui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image/color"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -40,6 +43,10 @@ type NodeConnector interface {
 type DirectMessenger interface {
 	Send(context.Context, uint16, chat.Contact, string) (history.Message, error)
 	Sync(context.Context, uint16) (chat.SyncResult, error)
+}
+
+type presenceAnnouncer interface {
+	AnnouncePresence(context.Context, uint16) error
 }
 
 type Window struct {
@@ -293,11 +300,44 @@ func (w *Window) content() fyne.CanvasObject {
 	return split
 }
 
+func (w *Window) markNodeOffline() {
+	w.connectedNodeID = 0
+	if w.connectionDot != nil {
+		w.connectionDot.FillColor = color.NRGBA{R: 170, G: 74, B: 74, A: 255}
+		w.connectionDot.Refresh()
+	}
+	if w.connectionStatus != nil {
+		w.connectionStatus.SetText("Node offline")
+	}
+	if w.checkButton != nil {
+		if w.node != nil && !w.nodeConnectionInProgress && !w.syncInProgress {
+			w.checkButton.Enable()
+		} else {
+			w.checkButton.Disable()
+		}
+	}
+}
+
+func (w *Window) announcePresenceAsync(localNode uint16) {
+	announcer, ok := w.direct.(presenceAnnouncer)
+	if !ok || localNode == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), nodeConnectionTimeout)
+		defer cancel()
+		_ = announcer.AnnouncePresence(ctx, localNode)
+	}()
+}
+
 func (w *Window) startNodeConnection(syncAfterConnect bool) {
 	if w.node == nil || w.nodeConnectionInProgress {
 		return
 	}
 	w.nodeConnectionInProgress = true
+	if w.checkButton != nil {
+		w.checkButton.Disable()
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), nodeConnectionTimeout)
 		defer cancel()
@@ -305,13 +345,9 @@ func (w *Window) startNodeConnection(syncAfterConnect bool) {
 		fyne.Do(func() {
 			w.nodeConnectionInProgress = false
 			if err != nil {
-				w.connectedNodeID = 0
 				w.automaticSyncRetryAfter = time.Now().Add(automaticSyncFailureBackoff)
 				w.automaticSyncStatus = "Node: " + friendlyNodeError(err)
-				w.checkButton.Disable()
-				w.connectionDot.FillColor = color.NRGBA{R: 170, G: 74, B: 74, A: 255}
-				w.connectionDot.Refresh()
-				w.connectionStatus.SetText("Node offline")
+				w.markNodeOffline()
 				if !w.nearbyActive {
 					w.status.SetText(w.automaticSyncStatus)
 				}
@@ -330,9 +366,10 @@ func (w *Window) startNodeConnection(syncAfterConnect bool) {
 			if w.application != nil {
 				w.application.Preferences().SetInt(OwnNodeIDPreferenceKey, int(status.NodeID))
 			}
-			if w.direct != nil && !w.syncInProgress {
+			if (w.direct != nil || w.node != nil) && !w.syncInProgress {
 				w.checkButton.Enable()
 			}
+			w.announcePresenceAsync(status.NodeID)
 			if syncAfterConnect {
 				w.startMessageSync(false)
 			}
@@ -502,6 +539,15 @@ func (w *Window) sendCurrent() {
 			w.refreshConversationStick()
 			if err != nil {
 				w.status.SetText("Send failed. " + friendlyNodeError(err))
+				if errors.Is(err, chat.ErrPeerNodeUnknown) {
+					w.announcePresenceAsync(sourceNode)
+				} else if isNodeDisconnectError(err) {
+					w.markNodeOffline()
+					w.automaticSyncRetryAfter = time.Time{}
+					if w.node != nil {
+						w.startNodeConnection(true)
+					}
+				}
 				w.focusComposer()
 				return
 			}
@@ -511,7 +557,35 @@ func (w *Window) sendCurrent() {
 	}()
 }
 
+func isNodeDisconnectError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, nodeapi.ErrNotRegistered) {
+		return true
+	}
+	var apiErr *nodeapi.Error
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == http.StatusUnauthorized
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "context deadline exceeded") ||
+		strings.Contains(lower, "client.timeout") ||
+		strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "no route to host") ||
+		strings.Contains(lower, "network is unreachable") ||
+		strings.Contains(lower, "unauthorized") ||
+		strings.Contains(lower, "contact node:")
+}
+
 func (w *Window) checkMessages() {
+	if w.connectedNodeID == 0 && w.node != nil {
+		w.automaticSyncRetryAfter = time.Time{}
+		w.automaticSyncStatus = ""
+		w.status.SetText("Connecting to node...")
+		w.startNodeConnection(true)
+		return
+	}
 	w.startMessageSync(true)
 }
 
@@ -550,6 +624,11 @@ func (w *Window) startMessageSync(manual bool) {
 			}
 			w.refreshConversation()
 			if err != nil {
+				// Any sync failure means our session or Wi-Fi AP may have
+				// changed (e.g. switched MeshNodes or node rebooted). Reset
+				// connectedNodeID so the next retry or Sync now re-runs
+				// /v1/status + /v1/register.
+				w.markNodeOffline()
 				if manual {
 					w.status.SetText("Check messages failed. " + friendlyNodeError(err))
 					return
@@ -561,6 +640,9 @@ func (w *Window) startMessageSync(manual bool) {
 				}
 				return
 			}
+			if result.Received > 0 || result.DeliveriesConfirmed > 0 || result.LocatorsLearned > 0 {
+				w.refreshContactsFromStore()
+			}
 			w.automaticSyncRetryAfter = time.Time{}
 			if w.automaticSyncStatus != "" && w.status.Text == w.automaticSyncStatus {
 				w.status.SetText("")
@@ -568,9 +650,38 @@ func (w *Window) startMessageSync(manual bool) {
 			w.automaticSyncStatus = ""
 			if manual || syncResultHasActivity(result) {
 				w.status.SetText(formatSyncResult(result))
+			} else if result.LocatorsLearned > 0 && strings.Contains(w.status.Text, "Finding contact's node") {
+				w.status.SetText("Contact's node found. Ready to send.")
 			}
 		})
 	}()
+}
+
+// refreshContactsFromStore reloads the in-memory contact slice (including any
+// newly learned peer node locators) without altering scroll position, focus,
+// or mobile navigation state.
+func (w *Window) refreshContactsFromStore() {
+	if w.service == nil {
+		return
+	}
+	var selectedHash string
+	if w.selected >= 0 && w.selected < len(w.contacts) {
+		selectedHash = w.contacts[w.selected].Card.UserHash
+	}
+	contacts, err := w.service.Contacts()
+	if err != nil {
+		return
+	}
+	w.contacts = contacts
+	w.selected = -1
+	if selectedHash != "" {
+		for index, saved := range contacts {
+			if saved.Card.UserHash == selectedHash {
+				w.selected = index
+				break
+			}
+		}
+	}
 }
 
 func syncResultHasActivity(result chat.SyncResult) bool {

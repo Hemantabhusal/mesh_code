@@ -45,6 +45,8 @@ func friendlyNodeError(err error) string {
 	case strings.Contains(lower, "radio is unavailable") ||
 		strings.Contains(lower, "radio unavailable"):
 		return "Node radio unavailable. Reconnect the node, then tap Sync now."
+	case strings.Contains(lower, "peer node unknown"):
+		return "Finding contact's node over LoRa… Make sure they are connected to their MeshNode, then try again."
 	case strings.Contains(lower, "queue_full"):
 		return "Node queue is full. Wait a moment, then tap Sync now."
 	case strings.Contains(lower, "192.168.4.1") ||

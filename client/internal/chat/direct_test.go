@@ -214,20 +214,38 @@ func TestDirectServiceLearnsPeerNodeAndUsesContactLocator(t *testing.T) {
 		t.Fatalf("packet destination = %d/%d, want contact locator 7", header.Header.DestinationNode, header.Header.NextHopNode)
 	}
 
-	// With neither a contact locator nor a configured fallback, Send fails
-	// before storing an outgoing message.
+	// With a zero fallback peer node, Send still resolves the learned node (4)
+	// directly from SQLite even when the caller passes a stale Contact with NodeID=0.
 	zeroFallback := NewDirectService(sender, contact.NewStore(t.TempDir()), senderHistory, node, 0)
 	if _, err := zeroFallback.Send(context.Background(), 1,
-		Contact{Card: recipientCard, Name: "Recipient"}, "nowhere"); err == nil ||
-		!strings.Contains(err.Error(), "peer node unknown") {
-		t.Fatalf("Send() without locator error = %v, want peer node unknown", err)
+		Contact{Card: recipientCard, Name: "Recipient"}, "from stored locator"); err != nil {
+		t.Fatalf("Send() via stored SQLite locator error = %v", err)
 	}
-	messages, err := senderHistory.Messages(recipientCard.UserHash)
+	header, err = protocol.UnmarshalPacket(node.sent[len(node.sent)-1])
 	if err != nil {
-		t.Fatalf("Messages() error = %v", err)
+		t.Fatalf("UnmarshalPacket() error = %v", err)
 	}
-	if len(messages) != 2 {
-		t.Fatalf("stored messages = %d, want 2 (failed send stored nothing)", len(messages))
+	if header.Header.DestinationNode != 4 || header.Header.NextHopNode != 4 {
+		t.Fatalf("packet destination = %d/%d, want stored locator 4", header.Header.DestinationNode, header.Header.NextHopNode)
+	}
+
+	// With neither a contact locator, a stored SQLite locator, nor a configured
+	// fallback, Send fails before storing an outgoing message.
+	unknownPeer, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity(unknown) error = %v", err)
+	}
+	unknownCard := contact.NewCard(unknownPeer)
+	if _, err := zeroFallback.Send(context.Background(), 1,
+		Contact{Card: unknownCard, Name: "Unknown"}, "nowhere"); !errors.Is(err, ErrPeerNodeUnknown) {
+		t.Fatalf("Send() without locator error = %v, want ErrPeerNodeUnknown", err)
+	}
+	unknownMessages, err := senderHistory.Messages(unknownCard.UserHash)
+	if err != nil {
+		t.Fatalf("Messages(unknown) error = %v", err)
+	}
+	if len(unknownMessages) != 0 {
+		t.Fatalf("stored unknown messages = %d, want 0 (failed send stored nothing)", len(unknownMessages))
 	}
 }
 
@@ -716,6 +734,172 @@ func newDirectPair(t *testing.T) (
 		senderHistory,
 		recipientHistory,
 		node
+}
+
+type fakeLocatorPacketNode struct {
+	fakePacketNode
+	snapshot      nodeapi.DiscoverySnapshot
+	enableCalls   int
+	announces     [][]byte
+	accepts       [][]byte
+	discoveryErr  error
+}
+
+func (f *fakeLocatorPacketNode) EnableDiscovery(context.Context) error {
+	f.enableCalls++
+	f.snapshot.PairingActive = true
+	return nil
+}
+
+func (f *fakeLocatorPacketNode) DiscoveryPeers(context.Context) (nodeapi.DiscoverySnapshot, error) {
+	if f.discoveryErr != nil {
+		return nodeapi.DiscoverySnapshot{}, f.discoveryErr
+	}
+	return f.snapshot, nil
+}
+
+func (f *fakeLocatorPacketNode) SubmitDiscoveryAnnounce(_ context.Context, packet []byte) error {
+	f.announces = append(f.announces, append([]byte(nil), packet...))
+	f.snapshot.PairingActive = true
+	return nil
+}
+
+func (f *fakeLocatorPacketNode) SubmitDiscoveryAccept(_ context.Context, packet []byte) error {
+	f.accepts = append(f.accepts, append([]byte(nil), packet...))
+	return nil
+}
+
+func TestDirectServiceLearnsPeerNodeViaLoRaPresenceDiscovery(t *testing.T) {
+	alice, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity(alice) error = %v", err)
+	}
+	bob, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity(bob) error = %v", err)
+	}
+	stranger, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity(stranger) error = %v", err)
+	}
+
+	dir := t.TempDir()
+	historyStore, err := history.Open(dir)
+	if err != nil {
+		t.Fatalf("history.Open() error = %v", err)
+	}
+	defer historyStore.Close()
+	contactStore := contact.NewStore(dir)
+	bobCard := contact.NewCard(bob)
+	if err := contactStore.Save(bobCard); err != nil {
+		t.Fatalf("Save(bob) error = %v", err)
+	}
+	node := &fakeLocatorPacketNode{}
+	service := NewDirectService(alice, contactStore, historyStore, node, 0)
+
+	// AnnouncePresence queues one ephemeral CONTACT_ANNOUNCE from node 2.
+	if err := service.AnnouncePresence(context.Background(), 2); err != nil {
+		t.Fatalf("AnnouncePresence() error = %v", err)
+	}
+	if len(node.announces) != 1 {
+		t.Fatalf("announces = %d, want 1", len(node.announces))
+	}
+	announcePacket, err := protocol.UnmarshalPacket(node.announces[0])
+	if err != nil {
+		t.Fatalf("UnmarshalPacket(announce) error = %v", err)
+	}
+	if announcePacket.Header.Type != protocol.PacketTypeContactAnnounce ||
+		announcePacket.Header.SourceNode != 2 ||
+		announcePacket.Header.DestinationNode != protocol.BroadcastNodeID {
+		t.Fatalf("announce header = %#v", announcePacket.Header)
+	}
+
+	// Sync receives Bob's announce (node 3), a stranger's announce (node 4), and
+	// a forged entry with Bob's hash but wrong public key (node 9).
+	strangerCard := contact.NewCard(stranger)
+	node.snapshot = nodeapi.DiscoverySnapshot{
+		PairingActive: true,
+		Peers: []nodeapi.DiscoveryPeer{
+			{
+				Kind:       "announce",
+				SourceNode: 4,
+				UserHash:   strangerCard.UserHash,
+				PublicKey:  strangerCard.PublicKey,
+				Nonce:      "00112233445566778899aabbccddeeff",
+			},
+			{
+				Kind:       "announce",
+				SourceNode: 9,
+				UserHash:   bobCard.UserHash,
+				PublicKey:  strangerCard.PublicKey,
+				Nonce:      "11112222333344445555666677778888",
+			},
+			{
+				Kind:       "announce",
+				SourceNode: 3,
+				UserHash:   bobCard.UserHash,
+				PublicKey:  bobCard.PublicKey,
+				Nonce:      "ffeeddccbbaa99887766554433221100",
+			},
+		},
+	}
+
+	result, err := service.Sync(context.Background(), 2)
+	if err != nil {
+		t.Fatalf("Sync() error = %v", err)
+	}
+	if result.LocatorsLearned != 1 {
+		t.Fatalf("LocatorsLearned = %d, want 1", result.LocatorsLearned)
+	}
+	learnedNode, err := historyStore.ContactNode(bobCard.UserHash)
+	if err != nil {
+		t.Fatalf("ContactNode(bob) error = %v", err)
+	}
+	if learnedNode != 3 {
+		t.Fatalf("learned Bob node = %d, want 3", learnedNode)
+	}
+	if len(node.accepts) != 1 {
+		t.Fatalf("unicast accepts sent = %d, want 1", len(node.accepts))
+	}
+	acceptPacket, err := protocol.UnmarshalPacket(node.accepts[0])
+	if err != nil {
+		t.Fatalf("UnmarshalPacket(accept) error = %v", err)
+	}
+	if acceptPacket.Header.Type != protocol.PacketTypeContactAccept ||
+		acceptPacket.Header.SourceNode != 2 ||
+		acceptPacket.Header.DestinationNode != 3 {
+		t.Fatalf("accept header = %#v", acceptPacket.Header)
+	}
+
+	// Repeating Sync with the same announce does not spam additional accepts.
+	result, err = service.Sync(context.Background(), 2)
+	if err != nil {
+		t.Fatalf("second Sync() error = %v", err)
+	}
+	if result.LocatorsLearned != 0 || len(node.accepts) != 1 {
+		t.Fatalf("second Sync learned=%d accepts=%d, want 0 and 1", result.LocatorsLearned, len(node.accepts))
+	}
+
+	// Send now succeeds with zero fallback peerNode and stale Contact{NodeID: 0}.
+	if _, err := service.Send(context.Background(), 2, Contact{Card: bobCard, Name: "Bob"}, "hi over lora"); err != nil {
+		t.Fatalf("Send() after LoRa locator discovery error = %v", err)
+	}
+	sentHeader, err := protocol.UnmarshalPacket(node.sent[0])
+	if err != nil {
+		t.Fatalf("UnmarshalPacket(sent) error = %v", err)
+	}
+	if sentHeader.Header.DestinationNode != 3 {
+		t.Fatalf("sent destination = %d, want 3", sentHeader.Header.DestinationNode)
+	}
+
+	// When the node's 2-minute window expires, Sync re-enables discovery listening.
+	node.snapshot = nodeapi.DiscoverySnapshot{PairingActive: false}
+	if _, err := service.Sync(context.Background(), 2); err != nil {
+		t.Fatalf("third Sync() error = %v", err)
+	}
+	if node.enableCalls != 1 {
+		t.Fatalf("EnableDiscovery calls = %d, want 1", node.enableCalls)
+	}
 }
 
 func packetLengths(packets [][]byte) []int {

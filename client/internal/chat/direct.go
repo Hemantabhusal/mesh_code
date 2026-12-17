@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
+	"github.com/Hemantabhusal/mesh_code/client/internal/discovery"
 	"github.com/Hemantabhusal/mesh_code/client/internal/history"
 	"github.com/Hemantabhusal/mesh_code/client/internal/message"
 	"github.com/Hemantabhusal/mesh_code/client/internal/nodeapi"
@@ -15,7 +17,24 @@ import (
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
 )
 
-const maximumSyncBatches = 8
+const (
+	maximumSyncBatches     = 8
+	maxTrackedAnnounceKeys = 64
+)
+
+// ErrPeerNodeUnknown reports that neither the contact's learned locator nor a
+// fallback peer node ID identifies another node to transmit to.
+var ErrPeerNodeUnknown = errors.New("peer node unknown for this contact")
+
+// LocatorNode is an optional extension of PacketNode (implemented by
+// *nodeapi.Client) that uses the firmware's ephemeral RAM-only discovery
+// window to learn which MeshNode hosts a saved contact without manual node IDs.
+type LocatorNode interface {
+	EnableDiscovery(context.Context) error
+	DiscoveryPeers(context.Context) (nodeapi.DiscoverySnapshot, error)
+	SubmitDiscoveryAnnounce(context.Context, []byte) error
+	SubmitDiscoveryAccept(context.Context, []byte) error
+}
 
 // PacketNode is the opaque local packet boundary implemented by nodeapi.Client.
 type PacketNode interface {
@@ -33,6 +52,7 @@ type SyncResult struct {
 	Rejected             int
 	AcknowledgementsSent int
 	DeliveriesConfirmed  int
+	LocatorsLearned      int
 }
 
 // DirectService owns endpoint packet construction and decryption. Firmware
@@ -43,8 +63,12 @@ type DirectService struct {
 	history  *history.Store
 	node     PacketNode
 	// peerNode is only a configured fallback locator. The normal path is
-	// the per-contact NodeID learned at pairing / from incoming packets.
+	// the per-contact NodeID learned at pairing / from incoming packets /
+	// from ephemeral LoRa presence announcements.
 	peerNode uint16
+
+	locatorMu        sync.Mutex
+	repliedAnnounces map[string]struct{}
 }
 
 func NewDirectService(
@@ -55,11 +79,12 @@ func NewDirectService(
 	peerNode uint16,
 ) *DirectService {
 	return &DirectService{
-		identity: identity,
-		contacts: contacts,
-		history:  historyStore,
-		node:     node,
-		peerNode: peerNode,
+		identity:         identity,
+		contacts:         contacts,
+		history:          historyStore,
+		node:             node,
+		peerNode:         peerNode,
+		repliedAnnounces: make(map[string]struct{}),
 	}
 }
 
@@ -144,6 +169,7 @@ func (s *DirectService) Sync(ctx context.Context, localNode uint16) (SyncResult,
 			return result, fmt.Errorf("pull encrypted packets: %w", err)
 		}
 		if len(packets) == 0 {
+			result.LocatorsLearned = s.syncLocators(ctx, localNode)
 			return result, nil
 		}
 		for _, encoded := range packets {
@@ -218,12 +244,129 @@ func historyState(state nodeapi.TransportState) (history.State, bool) {
 }
 
 func (s *DirectService) resolvePeerNode(peer Contact, sourceNode uint16) (uint16, error) {
-	for _, candidate := range []uint16{peer.NodeID, s.peerNode} {
+	storedNode, err := s.history.ContactNode(peer.Card.UserHash)
+	if err != nil {
+		return 0, fmt.Errorf("read stored peer node: %w", err)
+	}
+	for _, candidate := range []uint16{peer.NodeID, storedNode, s.peerNode} {
 		if candidate >= 1 && candidate != ^uint16(0) && candidate != sourceNode {
 			return candidate, nil
 		}
 	}
-	return 0, fmt.Errorf("peer node unknown for this contact")
+	return 0, ErrPeerNodeUnknown
+}
+
+// AnnouncePresence broadcasts one ephemeral, RAM-only CONTACT_ANNOUNCE over
+// LoRa via the local node so already-saved contacts attached to other nodes
+// can learn our current node ID automatically without manual configuration.
+func (s *DirectService) AnnouncePresence(ctx context.Context, localNode uint16) error {
+	if err := s.validateEndpoint(localNode); err != nil {
+		return err
+	}
+	locator, ok := s.node.(LocatorNode)
+	if !ok {
+		return nil
+	}
+	nonce, err := discovery.NewNonce()
+	if err != nil {
+		return err
+	}
+	packet, err := discovery.BuildAnnounce(localNode, s.identity, "", nonce)
+	if err != nil {
+		return err
+	}
+	return locator.SubmitDiscoveryAnnounce(ctx, packet)
+}
+
+// syncLocators polls the local node's RAM discovery table (local Wi-Fi only;
+// zero LoRa traffic unless replying once to a known contact's announce) and
+// updates stored node locators for already-saved contacts whose public key and
+// user hash match exactly.
+func (s *DirectService) syncLocators(ctx context.Context, localNode uint16) int {
+	locator, ok := s.node.(LocatorNode)
+	if !ok || ctx.Err() != nil {
+		return 0
+	}
+	cards, err := s.contacts.List()
+	if err != nil || len(cards) == 0 {
+		return 0
+	}
+	contactsByHash := make(map[string]contact.Card, len(cards))
+	for _, card := range cards {
+		contactsByHash[card.UserHash] = card
+	}
+
+	snapshot, err := locator.DiscoveryPeers(ctx)
+	if err != nil {
+		return 0
+	}
+
+	learned := 0
+	for _, peer := range snapshot.Peers {
+		if peer.SourceNode == 0 || peer.SourceNode == protocol.BroadcastNodeID || peer.SourceNode == localNode {
+			continue
+		}
+		card, known := contactsByHash[peer.UserHash]
+		if !known || card.PublicKey != peer.PublicKey {
+			continue
+		}
+		currentNode, err := s.history.ContactNode(card.UserHash)
+		if err != nil {
+			continue
+		}
+		if currentNode != peer.SourceNode {
+			if err := s.history.SetContactNode(card.UserHash, peer.SourceNode); err == nil {
+				learned++
+			}
+		}
+		if peer.Kind == "announce" && snapshot.PairingActive && s.markAnnounceReplied(localNode, peer) {
+			recipientHash, err := card.Hash()
+			if err != nil {
+				continue
+			}
+			nonce, err := discovery.NewNonce()
+			if err != nil {
+				continue
+			}
+			acceptPacket, err := discovery.BuildAccept(
+				localNode,
+				peer.SourceNode,
+				s.identity,
+				protocol.UserHash(recipientHash),
+				"",
+				nonce,
+			)
+			if err != nil {
+				continue
+			}
+			_ = locator.SubmitDiscoveryAccept(ctx, acceptPacket)
+		}
+	}
+
+	// Keep the local node's RAM listen window open while we have saved contacts
+	// so peers connecting later can announce their node ID and be heard without
+	// generating any periodic LoRa beacons.
+	if !snapshot.PairingActive {
+		_ = locator.EnableDiscovery(ctx)
+	}
+	return learned
+}
+
+func (s *DirectService) markAnnounceReplied(localNode uint16, peer nodeapi.DiscoveryPeer) bool {
+	key := fmt.Sprintf("%d:%d:%s:%s", localNode, peer.SourceNode, peer.UserHash, peer.Nonce)
+	s.locatorMu.Lock()
+	defer s.locatorMu.Unlock()
+	if s.repliedAnnounces == nil {
+		s.repliedAnnounces = make(map[string]struct{})
+	}
+	if _, exists := s.repliedAnnounces[key]; exists {
+		return false
+	}
+	if len(s.repliedAnnounces) >= maxTrackedAnnounceKeys {
+		clear(s.repliedAnnounces)
+	}
+	s.repliedAnnounces[key] = struct{}{}
+	return true
 }
 
 func (s *DirectService) sealOutgoing(
