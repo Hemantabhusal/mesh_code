@@ -1280,3 +1280,108 @@ func (l *resizeAwareStack) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 		l.onHeightShrink(prev, size.Height)
 	}
 }
+
+var (
+	_ mobile.Touchable    = (*keyboardSafeScrollShield)(nil)
+	_ mobile.Keyboardable = (*keyboardSafeScrollShield)(nil)
+	_ fyne.Focusable      = (*keyboardSafeScrollShield)(nil)
+)
+
+// keyboardSafeScrollShield sits directly under the chat container.Scroll on
+// mobile so dragging/scrolling the conversation does NOT dismiss the Android
+// soft keyboard.
+//
+// How it works with official upstream Fyne:
+//  1. On TouchDown, Fyne's mobile canvas looks for Touchable/Focusable objects.
+//     Because container.Scroll and chat bubbles are neither, it finds this
+//     shield and invokes TouchDown BEFORE checking whether to call Unfocus().
+//  2. If the message composer is focused, TouchDown temporarily moves focus to
+//     this shield (keeping the same KeyboardType so the soft keyboard stays up),
+//     causing canvas.tapDown to see co == c.Focused() and skip c.Unfocus().
+//  3. As soon as the finger drags, Fyne switches to container.Scroll (Draggable)
+//     and calls TouchCancel here, which immediately returns focus to composer
+//     so typing continues uninterrupted while scrolling.
+//  4. If the user simply taps the chat without dragging, TouchUp dismisses the
+//     keyboard cleanly.
+type keyboardSafeScrollShield struct {
+	widget.BaseWidget
+	win                fyne.Window
+	composer           *widget.Entry
+	wasComposerFocused bool
+	dragged            bool
+}
+
+func newKeyboardSafeScrollShield(win fyne.Window, composer *widget.Entry) *keyboardSafeScrollShield {
+	s := &keyboardSafeScrollShield{
+		win:      win,
+		composer: composer,
+	}
+	s.ExtendBaseWidget(s)
+	return s
+}
+
+func (s *keyboardSafeScrollShield) CreateRenderer() fyne.WidgetRenderer {
+	return widget.NewSimpleRenderer(canvas.NewRectangle(color.Transparent))
+}
+
+func (s *keyboardSafeScrollShield) TouchDown(_ *mobile.TouchEvent) {
+	s.wasComposerFocused = false
+	s.dragged = false
+	if s.win == nil || s.composer == nil {
+		return
+	}
+	c := s.win.Canvas()
+	if c == nil {
+		return
+	}
+	focused := c.Focused()
+	if focused == s.composer || focused == s {
+		s.wasComposerFocused = true
+		if focused != s {
+			c.Focus(s)
+		}
+	}
+}
+
+func (s *keyboardSafeScrollShield) TouchCancel(_ *mobile.TouchEvent) {
+	s.dragged = true
+	if s.wasComposerFocused && s.win != nil && s.composer != nil {
+		if c := s.win.Canvas(); c != nil {
+			c.Focus(s.composer)
+		}
+	}
+}
+
+func (s *keyboardSafeScrollShield) TouchUp(_ *mobile.TouchEvent) {
+	wasFocused := s.wasComposerFocused
+	wasDragged := s.dragged
+	s.wasComposerFocused = false
+	s.dragged = false
+	if wasFocused && !wasDragged && s.win != nil {
+		if c := s.win.Canvas(); c != nil && c.Focused() == s {
+			c.Unfocus()
+		}
+	}
+}
+
+func (s *keyboardSafeScrollShield) FocusGained() {}
+func (s *keyboardSafeScrollShield) FocusLost()   {}
+
+func (s *keyboardSafeScrollShield) TypedRune(r rune) {
+	if s.composer != nil {
+		s.composer.TypedRune(r)
+	}
+}
+
+func (s *keyboardSafeScrollShield) TypedKey(ev *fyne.KeyEvent) {
+	if s.composer != nil {
+		s.composer.TypedKey(ev)
+	}
+}
+
+func (s *keyboardSafeScrollShield) Keyboard() mobile.KeyboardType {
+	if s.composer != nil {
+		return s.composer.Keyboard()
+	}
+	return mobile.DefaultKeyboard
+}

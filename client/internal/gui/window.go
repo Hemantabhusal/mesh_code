@@ -89,6 +89,7 @@ type Window struct {
 	contactList              *fyne.Container
 	conversation             *fyne.Container
 	conversationView         *container.Scroll
+	scrollShield             *keyboardSafeScrollShield
 	conversationName         *widget.Label
 	composer                 *widget.Entry
 	composerCounter          *widget.Label
@@ -282,6 +283,12 @@ func (w *Window) content() fyne.CanvasObject {
 	contactsTitle := widget.NewLabelWithStyle("CONVERSATIONS", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	contactsTitle.Importance = widget.LowImportance
 
+	chatLayers := []fyne.CanvasObject{w.dotBackdrop}
+	if w.isMobile {
+		w.scrollShield = newKeyboardSafeScrollShield(w.window, w.composer)
+		chatLayers = append(chatLayers, w.scrollShield)
+	}
+	chatLayers = append(chatLayers, w.conversationView)
 	chatCanvas := container.New(&resizeAwareStack{
 		onHeightShrink: func(oldH, newH float32) {
 			if w.conversationView == nil || w.conversation == nil {
@@ -301,7 +308,7 @@ func (w *Window) content() fyne.CanvasObject {
 				})
 			}
 		},
-	}, w.dotBackdrop, w.conversationView)
+	}, chatLayers...)
 	composerRow := container.NewBorder(nil, nil, nil, w.sendButton, w.composer)
 	counterRow := container.NewBorder(nil, nil, nil, w.composerCounter)
 	composerBox := container.NewPadded(container.NewVBox(w.status, composerRow, counterRow))

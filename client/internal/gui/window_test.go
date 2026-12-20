@@ -12,6 +12,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/mobile"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
@@ -1123,6 +1124,42 @@ func TestValidatePairingContactName(t *testing.T) {
 	}
 	if _, msg := validatePairingContactName(strings.Repeat("x", 65)); msg == "" {
 		t.Fatal("over-64-char name should fail validation")
+	}
+}
+
+func TestKeyboardSafeScrollShieldPreservesFocusDuringScroll(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+
+	win := app.NewWindow("test")
+	composer := widget.NewEntry()
+	shield := newKeyboardSafeScrollShield(win, composer)
+	win.SetContent(container.NewVBox(shield, composer))
+
+	// Case 1: Dragging while composer is focused keeps focus on shield during
+	// TouchDown (preventing Fyne's mobile canvas from calling Unfocus) and
+	// restores composer focus as soon as drag cancels touch.
+	win.Canvas().Focus(composer)
+	shield.TouchDown(&mobile.TouchEvent{})
+	if win.Canvas().Focused() != shield {
+		t.Fatalf("focused after TouchDown = %T, want scroll shield", win.Canvas().Focused())
+	}
+	shield.TouchCancel(&mobile.TouchEvent{})
+	if win.Canvas().Focused() != composer {
+		t.Fatalf("focused after TouchCancel = %T, want composer", win.Canvas().Focused())
+	}
+
+	// Case 2: Short tap without drag dismisses keyboard (unfocuses).
+	shield.TouchDown(&mobile.TouchEvent{})
+	shield.TouchUp(&mobile.TouchEvent{})
+	if win.Canvas().Focused() != nil {
+		t.Fatalf("focused after short tap = %T, want nil", win.Canvas().Focused())
+	}
+
+	// Case 3: Touching chat when keyboard is already closed leaves focus nil.
+	shield.TouchDown(&mobile.TouchEvent{})
+	if win.Canvas().Focused() != nil {
+		t.Fatalf("focused when composer was unfocused = %T, want nil", win.Canvas().Focused())
 	}
 }
 
