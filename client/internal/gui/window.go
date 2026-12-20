@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -119,6 +120,9 @@ type Window struct {
 	nearbyRequestInstance    string
 	nearbyGeneration         int
 	automaticSyncCancel      context.CancelFunc
+	automaticSyncWake        chan struct{}
+	automaticSyncBurst       time.Duration
+	automaticSyncBoostUntil  atomic.Int64
 	automaticSyncRetryAfter  time.Time
 	automaticSyncStatus      string
 }
@@ -266,6 +270,7 @@ func newWindowWithDeviceMode(
 					view.startNodeConnection(true)
 				} else {
 					view.announcePresenceAsync(view.connectedNodeID)
+					view.boostAutomaticSync()
 					view.startMessageSync(false)
 				}
 			})
@@ -776,6 +781,7 @@ func (w *Window) sendCurrent() {
 				return
 			}
 			w.setStatus("Stored durably on node.", false)
+			w.boostAutomaticSync()
 			w.focusComposer()
 		})
 	}()
@@ -859,6 +865,9 @@ func (w *Window) startMessageSync(manual bool) {
 					w.setStatus(w.automaticSyncStatus, false)
 				}
 				return
+			}
+			if result.Received > 0 || result.DeliveriesConfirmed > 0 || result.AcknowledgementsSent > 0 {
+				w.boostAutomaticSync()
 			}
 			if result.Received > 0 || result.DeliveriesConfirmed > 0 || result.OutboxUpdated > 0 {
 				w.refreshConversation()

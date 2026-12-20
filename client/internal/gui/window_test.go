@@ -1234,6 +1234,32 @@ func TestContactCardLongPressFiresWhileStillHeld(t *testing.T) {
 	}
 }
 
+func TestAdaptivePollingBoostsAndRelaxes(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+
+	direct := &fakeDirectMessenger{syncStarted: make(chan struct{}, 16)}
+	view.direct = direct
+	view.connectedNodeID = 2
+
+	// Long idle interval (5s) so nothing fires naturally until we boost.
+	view.startAutomaticSyncWithRates(5*time.Second, 15*time.Millisecond, 75*time.Millisecond)
+	defer view.StopAutomaticSync()
+
+	// Boosting wakes the idle sleep immediately and runs multiple fast syncs.
+	view.boostAutomaticSync()
+	waitForGUI(t, func() bool {
+		calls, _ := direct.syncSnapshot()
+		return calls >= 2
+	})
+
+	// After the burst window expires, next interval relaxes back to idle (5s).
+	time.Sleep(100 * time.Millisecond)
+	if got := view.nextAutomaticSyncInterval(time.Now(), 5*time.Second, 15*time.Millisecond); got != 5*time.Second {
+		t.Fatalf("nextAutomaticSyncInterval after burst = %v, want 5s idle", got)
+	}
+}
+
 func findRoundedRectangle(object fyne.CanvasObject) *canvas.Rectangle {
 	if rectangle, ok := object.(*canvas.Rectangle); ok && rectangle.CornerRadius > 0 {
 		return rectangle
