@@ -282,7 +282,26 @@ func (w *Window) content() fyne.CanvasObject {
 	contactsTitle := widget.NewLabelWithStyle("CONVERSATIONS", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	contactsTitle.Importance = widget.LowImportance
 
-	chatCanvas := container.NewStack(w.dotBackdrop, w.conversationView)
+	chatCanvas := container.New(&resizeAwareStack{
+		onHeightShrink: func(oldH, newH float32) {
+			if w.conversationView == nil || w.conversation == nil {
+				return
+			}
+			// If the user was near the bottom before the soft keyboard opened,
+			// keep the latest messages scrolled right above the keyboard.
+			if conversationNearBottom(
+				float64(w.conversationView.Offset.Y),
+				float64(w.conversation.Size().Height),
+				float64(oldH),
+			) {
+				go fyne.Do(func() {
+					if w.conversationView != nil {
+						w.conversationView.ScrollToBottom()
+					}
+				})
+			}
+		},
+	}, w.dotBackdrop, w.conversationView)
 	composerRow := container.NewBorder(nil, nil, nil, w.sendButton, w.composer)
 	counterRow := container.NewBorder(nil, nil, nil, w.composerCounter)
 	composerBox := container.NewPadded(container.NewVBox(w.status, composerRow, counterRow))
@@ -608,11 +627,11 @@ func (w *Window) selectContact(index int) {
 	w.refreshComposerState()
 	w.setStatus("", false)
 	w.refreshContactList()
-	w.refreshConversationStick()
-	w.focusComposer()
 	if w.isMobile {
 		w.showMobileChat()
 	}
+	w.refreshConversationStick()
+	w.focusComposer()
 }
 
 func (w *Window) showMobileChat() {
@@ -919,7 +938,19 @@ func (w *Window) refreshConversationMode(stickToBottom bool) {
 		return
 	}
 	if stickToBottom || wasNearBottom {
+		w.conversationView.Refresh()
 		w.conversationView.ScrollToBottom()
+		// On mobile, switching to chatPane lays out the scroll container on the
+		// next frame, so re-scroll once layout completes.
+		if w.isMobile {
+			time.AfterFunc(60*time.Millisecond, func() {
+				fyne.Do(func() {
+					if w.conversationView != nil {
+						w.conversationView.ScrollToBottom()
+					}
+				})
+			})
+		}
 	} else {
 		w.conversationView.ScrollToOffset(previousOffset)
 	}

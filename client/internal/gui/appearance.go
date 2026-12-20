@@ -251,6 +251,12 @@ func (t *fixedVariantTheme) Size(name fyne.ThemeSizeName) float32 {
 		return 12 * s
 	case theme.SizeNameSelectionRadius:
 		return 12 * s
+	case theme.SizeNameScrollBar:
+		return 4
+	case theme.SizeNameScrollBarSmall:
+		return 2
+	case theme.SizeNameScrollBarRadius:
+		return 2
 	case theme.SizeNameSeparatorThickness:
 		return 1
 	default:

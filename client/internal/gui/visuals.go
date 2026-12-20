@@ -1246,3 +1246,37 @@ func (l *mobileScaleLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) 
 		o.Resize(size)
 	}
 }
+
+// resizeAwareStack acts like container.NewStack and notifies onHeightShrink
+// when its height shrinks (e.g. Android soft keyboard opening) so the chat
+// keeps the latest messages visible above the keyboard.
+type resizeAwareStack struct {
+	lastHeight     float32
+	onHeightShrink func(oldHeight, newHeight float32)
+}
+
+func (l *resizeAwareStack) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	var min fyne.Size
+	for _, o := range objects {
+		s := o.MinSize()
+		if s.Width > min.Width {
+			min.Width = s.Width
+		}
+		if s.Height > min.Height {
+			min.Height = s.Height
+		}
+	}
+	return min
+}
+
+func (l *resizeAwareStack) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	prev := l.lastHeight
+	l.lastHeight = size.Height
+	for _, o := range objects {
+		o.Move(fyne.NewPos(0, 0))
+		o.Resize(size)
+	}
+	if prev > 0 && size.Height > 0 && prev-size.Height > 40 && l.onHeightShrink != nil {
+		l.onHeightShrink(prev, size.Height)
+	}
+}
