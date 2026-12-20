@@ -27,13 +27,21 @@ const (
 var ErrNotRegistered = errors.New("client is not registered with the node")
 
 type Status struct {
-	APIVersion           int    `json:"api_version"`
-	FirmwareVersion      string `json:"firmware_version"`
-	NodeID               uint16 `json:"node_id"`
-	RadioReady           bool   `json:"radio_ready"`
-	RegisteredClients    int    `json:"registered_clients"`
-	PersistentQueueDepth int    `json:"persistent_queue_depth"`
-	PersistentInboxDepth int    `json:"persistent_inbox_depth"`
+	APIVersion           int     `json:"api_version"`
+	FirmwareVersion      string  `json:"firmware_version"`
+	NodeID               uint16  `json:"node_id"`
+	RadioReady           bool    `json:"radio_ready"`
+	RegisteredClients    int     `json:"registered_clients"`
+	PersistentQueueDepth int     `json:"persistent_queue_depth"`
+	PersistentInboxDepth int     `json:"persistent_inbox_depth"`
+	HaveLastRx           bool    `json:"have_last_rx,omitempty"`
+	LastRxRSSIDbm        float64 `json:"last_rx_rssi_dbm,omitempty"`
+	LastRxSNRDb          float64 `json:"last_rx_snr_db,omitempty"`
+	LastTxDurationMs     uint32  `json:"last_tx_duration_ms,omitempty"`
+	TxPackets            uint32  `json:"tx_packets,omitempty"`
+	RxPackets            uint32  `json:"rx_packets,omitempty"`
+	RxCRCErrors          uint32  `json:"rx_crc_errors,omitempty"`
+	CADBusyEvents        uint32  `json:"cad_busy_events,omitempty"`
 }
 
 type TransportState string

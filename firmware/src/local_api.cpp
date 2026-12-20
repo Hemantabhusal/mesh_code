@@ -189,21 +189,52 @@ std::size_t LocalApiService::queued_count() const {
     return state_.queued_count();
 }
 
+void LocalApiService::record_rx_radio(float rssi_dbm, float snr_db) {
+    radio_stats_.have_last_rx = true;
+    radio_stats_.last_rx_rssi_dbm = rssi_dbm;
+    radio_stats_.last_rx_snr_db = snr_db;
+    ++radio_stats_.rx_packets;
+}
+
+void LocalApiService::record_tx_radio(std::uint32_t duration_ms) {
+    radio_stats_.last_tx_duration_ms = duration_ms;
+    ++radio_stats_.tx_packets;
+}
+
+void LocalApiService::record_rx_crc_error() {
+    ++radio_stats_.rx_crc_errors;
+}
+
+void LocalApiService::record_cad_busy() {
+    ++radio_stats_.cad_busy_events;
+}
+
 void LocalApiService::handle_status() {
-    char response[256]{};
+    char response[512]{};
     std::snprintf(
         response,
         sizeof(response),
-		"{\"api_version\":%u,\"firmware_version\":\"%s\",\"node_id\":%u,"
+        "{\"api_version\":%u,\"firmware_version\":\"%s\",\"node_id\":%u,"
         "\"radio_ready\":%s,\"registered_clients\":%u,"
-        "\"persistent_queue_depth\":%u,\"persistent_inbox_depth\":%u}",
-		config::kLocalApiVersion,
-		config::kFirmwareVersion,
+        "\"persistent_queue_depth\":%u,\"persistent_inbox_depth\":%u,"
+        "\"have_last_rx\":%s,\"last_rx_rssi_dbm\":%.1f,\"last_rx_snr_db\":%.1f,"
+        "\"last_tx_duration_ms\":%lu,\"tx_packets\":%lu,\"rx_packets\":%lu,"
+        "\"rx_crc_errors\":%lu,\"cad_busy_events\":%lu}",
+        config::kLocalApiVersion,
+        config::kFirmwareVersion,
         config::kNodeId,
         radio_ready_ ? "true" : "false",
         static_cast<unsigned>(state_.registered_count()),
         static_cast<unsigned>(state_.queued_count()),
-        static_cast<unsigned>(state_.inbox_count()));
+        static_cast<unsigned>(state_.inbox_count()),
+        radio_stats_.have_last_rx ? "true" : "false",
+        static_cast<double>(radio_stats_.last_rx_rssi_dbm),
+        static_cast<double>(radio_stats_.last_rx_snr_db),
+        static_cast<unsigned long>(radio_stats_.last_tx_duration_ms),
+        static_cast<unsigned long>(radio_stats_.tx_packets),
+        static_cast<unsigned long>(radio_stats_.rx_packets),
+        static_cast<unsigned long>(radio_stats_.rx_crc_errors),
+        static_cast<unsigned long>(radio_stats_.cad_busy_events));
     server_.send(200, kJsonContentType, response);
 }
 

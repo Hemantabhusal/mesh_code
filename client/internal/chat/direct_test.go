@@ -3,14 +3,17 @@ package chat
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/hex"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
 	"github.com/Hemantabhusal/mesh_code/client/internal/history"
 	"github.com/Hemantabhusal/mesh_code/client/internal/message"
+	"github.com/Hemantabhusal/mesh_code/client/internal/metrics"
 	"github.com/Hemantabhusal/mesh_code/client/internal/nodeapi"
 	"github.com/Hemantabhusal/mesh_code/client/internal/protocol"
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
@@ -902,6 +905,106 @@ func TestDirectServiceLearnsPeerNodeViaLoRaPresenceDiscovery(t *testing.T) {
 	}
 	if node.enableCalls != 1 {
 		t.Fatalf("EnableDiscovery calls = %d, want 1", node.enableCalls)
+	}
+}
+
+type fakeStatusPacketNode struct {
+	fakePacketNode
+	status nodeapi.Status
+}
+
+func (f *fakeStatusPacketNode) Status(context.Context) (nodeapi.Status, error) {
+	return f.status, nil
+}
+
+func TestDirectServiceLogsMetadataMetricsWithoutPlaintext(t *testing.T) {
+	sender, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity(sender) error = %v", err)
+	}
+	recipient, err := security.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity(recipient) error = %v", err)
+	}
+	senderDir := t.TempDir()
+	recipientDir := t.TempDir()
+	senderHistory, err := history.Open(senderDir)
+	if err != nil {
+		t.Fatalf("history.Open(sender) error = %v", err)
+	}
+	defer senderHistory.Close()
+	recipientHistory, err := history.Open(recipientDir)
+	if err != nil {
+		t.Fatalf("history.Open(recipient) error = %v", err)
+	}
+	defer recipientHistory.Close()
+	senderContacts := contact.NewStore(senderDir)
+	recipientContacts := contact.NewStore(recipientDir)
+	if err := senderContacts.Save(contact.NewCard(recipient)); err != nil {
+		t.Fatalf("Save(recipient) error = %v", err)
+	}
+	if err := recipientContacts.Save(contact.NewCard(sender)); err != nil {
+		t.Fatalf("Save(sender) error = %v", err)
+	}
+
+	node := &fakeStatusPacketNode{
+		status: nodeapi.Status{
+			APIVersion:       nodeapi.APIVersion,
+			FirmwareVersion:  "0.6.0-dev",
+			NodeID:           2,
+			RadioReady:       true,
+			HaveLastRx:       true,
+			LastRxRSSIDbm:    -54.5,
+			LastRxSNRDb:      9.8,
+			LastTxDurationMs: 210,
+			TxPackets:        3,
+			RxPackets:        2,
+		},
+	}
+	senderLogger := metrics.NewLogger(senderDir)
+	recipientLogger := metrics.NewLogger(recipientDir)
+	senderService := NewDirectService(sender, senderContacts, senderHistory, node, 3)
+	senderService.SetMetricsLogger(senderLogger)
+	recipientService := NewDirectService(recipient, recipientContacts, recipientHistory, node, 2)
+	recipientService.SetMetricsLogger(recipientLogger)
+
+	secretBody := "TOP_SECRET_REPORT_PLAINTEXT"
+	if _, err := senderService.Send(context.Background(), 2, Contact{Card: contact.NewCard(recipient), Name: "Recipient"}, secretBody); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	dataPacket := append([]byte(nil), node.sent[0]...)
+	node.pullBatches = [][][]byte{{dataPacket}, nil}
+	if _, err := recipientService.Sync(context.Background(), 3); err != nil {
+		t.Fatalf("recipient Sync() error = %v", err)
+	}
+	ackPacket := append([]byte(nil), node.sent[1]...)
+	node.pullBatches = [][][]byte{{ackPacket}, nil}
+	if _, err := senderService.Sync(context.Background(), 2); err != nil {
+		t.Fatalf("sender Sync() error = %v", err)
+	}
+
+	rawCSV, err := os.ReadFile(senderLogger.Path())
+	if err != nil {
+		t.Fatalf("ReadFile(sender metrics.csv) error = %v", err)
+	}
+	if strings.Contains(string(rawCSV), secretBody) {
+		t.Fatal("metrics.csv leaked message plaintext")
+	}
+	rows, err := csv.NewReader(bytes.NewReader(rawCSV)).ReadAll()
+	if err != nil {
+		t.Fatalf("ReadAll(sender metrics.csv) error = %v", err)
+	}
+	var sawSent, sawDelivered bool
+	for _, row := range rows[1:] {
+		if row[1] == "msg_sent" && row[6] != "" && row[7] != "" {
+			sawSent = true
+		}
+		if row[1] == "msg_delivered" && row[8] != "" && row[9] == "-54.5" && row[10] == "9.8" {
+			sawDelivered = true
+		}
+	}
+	if !sawSent || !sawDelivered {
+		t.Fatalf("expected msg_sent and msg_delivered with latency+RSSI/SNR, got rows=%v", rows)
 	}
 }
 

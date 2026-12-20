@@ -406,6 +406,26 @@ func (s *Store) ContactNode(userHash string) (uint16, error) {
 	return uint16(nodeID), nil
 }
 
+// MessageCreatedAt returns the original creation timestamp of a stored message
+// (used for computing end-to-end delivery latency metrics).
+func (s *Store) MessageCreatedAt(messageID string) (time.Time, bool, error) {
+	if err := validateMessageID(messageID); err != nil {
+		return time.Time{}, false, err
+	}
+	var createdAtMs int64
+	err := s.database.QueryRow(
+		`SELECT created_at_ms FROM messages WHERE id = ?`,
+		strings.ToLower(messageID),
+	).Scan(&createdAtMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("load message timestamp: %w", err)
+	}
+	return time.UnixMilli(createdAtMs).UTC(), true, nil
+}
+
 func (s *Store) Messages(peerHash string) ([]Message, error) {
 	if err := validateUserHash(peerHash); err != nil {
 		return nil, err

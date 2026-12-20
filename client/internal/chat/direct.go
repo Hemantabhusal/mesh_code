@@ -13,6 +13,7 @@ import (
 	"github.com/Hemantabhusal/mesh_code/client/internal/discovery"
 	"github.com/Hemantabhusal/mesh_code/client/internal/history"
 	"github.com/Hemantabhusal/mesh_code/client/internal/message"
+	"github.com/Hemantabhusal/mesh_code/client/internal/metrics"
 	"github.com/Hemantabhusal/mesh_code/client/internal/nodeapi"
 	"github.com/Hemantabhusal/mesh_code/client/internal/protocol"
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
@@ -57,6 +58,13 @@ type SyncResult struct {
 	LocatorsLearned      int
 }
 
+// StatusNode is an optional extension of PacketNode (implemented by
+// *nodeapi.Client) used to capture live radio RSSI/SNR and packet counters for
+// background telemetry logs without adding extra LoRa traffic.
+type StatusNode interface {
+	Status(context.Context) (nodeapi.Status, error)
+}
+
 // DirectService owns endpoint packet construction and decryption. Firmware
 // remains unaware of plaintext, contact public keys, and client private keys.
 type DirectService struct {
@@ -64,6 +72,7 @@ type DirectService struct {
 	contacts contact.Store
 	history  *history.Store
 	node     PacketNode
+	metrics  *metrics.Logger
 	// peerNode is only a configured fallback locator. The normal path is
 	// the per-contact NodeID learned at pairing / from incoming packets /
 	// from ephemeral LoRa presence announcements.
@@ -71,6 +80,14 @@ type DirectService struct {
 
 	locatorMu        sync.Mutex
 	repliedAnnounces map[string]struct{}
+}
+
+// SetMetricsLogger enables automatic metadata-only CSV logging for report/slide
+// analysis. Passing nil disables telemetry logging.
+func (s *DirectService) SetMetricsLogger(logger *metrics.Logger) {
+	if s != nil {
+		s.metrics = logger
+	}
 }
 
 func NewDirectService(
@@ -136,6 +153,16 @@ func (s *DirectService) Send(
 			return outgoing, fmt.Errorf("submit encrypted packet: %v; mark failed: %w", err, updateErr)
 		}
 		outgoing.State = history.StateFailed
+		s.recordMetric(ctx, metrics.Entry{
+			Event:          "msg_send_failed",
+			NodeID:         sourceNode,
+			PeerNodeID:     destinationNode,
+			PeerHash:       peer.Card.UserHash,
+			MessageID:      outgoing.ID,
+			PlaintextBytes: len([]byte(body)),
+			PacketBytes:    len(encoded),
+			Detail:         err.Error(),
+		}, false)
 		return outgoing, fmt.Errorf("submit encrypted packet: %w", err)
 	}
 	if err := s.history.UpdateOutgoingState(
@@ -146,6 +173,15 @@ func (s *DirectService) Send(
 		return outgoing, err
 	}
 	outgoing.State = history.StateQueuedOnNode
+	s.recordMetric(ctx, metrics.Entry{
+		Event:          "msg_sent",
+		NodeID:         sourceNode,
+		PeerNodeID:     destinationNode,
+		PeerHash:       peer.Card.UserHash,
+		MessageID:      outgoing.ID,
+		PlaintextBytes: len([]byte(body)),
+		PacketBytes:    len(encoded),
+	}, false)
 	return outgoing, nil
 }
 
@@ -159,7 +195,7 @@ func (s *DirectService) Sync(ctx context.Context, localNode uint16) (SyncResult,
 	}
 
 	var result SyncResult
-	outboxUpdated, err := s.reconcileOutbox(ctx)
+	outboxUpdated, err := s.reconcileOutbox(ctx, localNode)
 	if err != nil {
 		return result, err
 	}
@@ -201,7 +237,7 @@ func (s *DirectService) Sync(ctx context.Context, localNode uint16) (SyncResult,
 	return result, fmt.Errorf("node returned more than %d non-empty pull batches", maximumSyncBatches)
 }
 
-func (s *DirectService) reconcileOutbox(ctx context.Context) (int, error) {
+func (s *DirectService) reconcileOutbox(ctx context.Context, localNode uint16) (int, error) {
 	statuses, err := s.node.Outbox(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("synchronize node outbox: %w", err)
@@ -223,6 +259,18 @@ func (s *DirectService) reconcileOutbox(ctx context.Context) (int, error) {
 			updatedCount++
 		}
 		if status.State == nodeapi.TransportExpired {
+			if changed {
+				entry := metrics.Entry{
+					Event:     "msg_expired",
+					NodeID:    localNode,
+					MessageID: status.MessageID,
+				}
+				if sentAt, ok, tsErr := s.history.MessageCreatedAt(status.MessageID); tsErr == nil && ok {
+					entry.HasLatency = true
+					entry.LatencyMs = time.Since(sentAt).Milliseconds()
+				}
+				s.recordMetric(ctx, entry, true)
+			}
 			encodedID, err := hex.DecodeString(status.MessageID)
 			if err != nil || len(encodedID) != len(protocol.MessageID{}) {
 				return updatedCount, fmt.Errorf("synchronize expired message: invalid message ID")
@@ -336,6 +384,15 @@ func (s *DirectService) syncLocators(ctx context.Context, localNode uint16) int 
 		if currentNode != peer.SourceNode {
 			if err := s.history.SetContactNode(card.UserHash, peer.SourceNode); err == nil {
 				learned++
+				s.recordMetric(ctx, metrics.Entry{
+					Event:      "locator_learned",
+					NodeID:     localNode,
+					PeerNodeID: peer.SourceNode,
+					PeerHash:   card.UserHash,
+					HasSignal:  peer.RSSIDbmX10 != 0,
+					RSSIDbm:    float64(peer.RSSIDbmX10) / 10.0,
+					Detail:     "lora_discovery",
+				}, false)
 			}
 		}
 		if peer.Kind == "announce" && snapshot.PairingActive && s.markAnnounceReplied(localNode, peer) {
@@ -488,15 +545,25 @@ func (s *DirectService) processIncoming(
 	// The sender authenticated with a known contact key and source_node is
 	// bound by HPKE associated data, so it is safe to learn/update the
 	// peer's current hosting node from this packet.
+	previousNode, _ := s.history.ContactNode(card.UserHash)
 	if err := s.history.SetContactNode(card.UserHash, packet.Header.SourceNode); err != nil {
 		return incomingResult{}, fmt.Errorf("learn peer node: %w", err)
+	}
+	if previousNode != packet.Header.SourceNode {
+		s.recordMetric(ctx, metrics.Entry{
+			Event:      "locator_learned",
+			NodeID:     localNode,
+			PeerNodeID: packet.Header.SourceNode,
+			PeerHash:   card.UserHash,
+			Detail:     "packet_header",
+		}, false)
 	}
 
 	switch packet.Header.Type {
 	case protocol.PacketTypeData:
-		return s.processData(ctx, localNode, packet, *card, plaintext)
+		return s.processData(ctx, localNode, packet, *card, plaintext, len(encoded))
 	case protocol.PacketTypeDeliveryAck:
-		return s.processDeliveryAck(ctx, packet, *card, plaintext)
+		return s.processDeliveryAck(ctx, localNode, packet, *card, plaintext)
 	default:
 		return incomingResult{rejected: true}, nil
 	}
@@ -508,6 +575,7 @@ func (s *DirectService) processData(
 	packet protocol.Packet,
 	card contact.Card,
 	plaintext []byte,
+	packetBytes int,
 ) (incomingResult, error) {
 	envelope, err := message.DecodeText(plaintext)
 	if err != nil {
@@ -534,11 +602,23 @@ func (s *DirectService) processData(
 	if err := s.node.AcknowledgePulled(ctx, packet.Header); err != nil {
 		return incomingResult{}, fmt.Errorf("remove acknowledged inbox message: %w", err)
 	}
+	if inserted {
+		s.recordMetric(ctx, metrics.Entry{
+			Event:          "msg_received",
+			NodeID:         localNode,
+			PeerNodeID:     packet.Header.SourceNode,
+			PeerHash:       senderHash,
+			MessageID:      messageID,
+			PlaintextBytes: len([]byte(envelope.Body)),
+			PacketBytes:    packetBytes,
+		}, true)
+	}
 	return incomingResult{inserted: inserted, acknowledgementSent: true}, nil
 }
 
 func (s *DirectService) processDeliveryAck(
 	ctx context.Context,
+	localNode uint16,
 	packet protocol.Packet,
 	card contact.Card,
 	plaintext []byte,
@@ -555,7 +635,8 @@ func (s *DirectService) processDeliveryAck(
 	if !found {
 		return incomingResult{rejected: true}, nil
 	}
-	if _, err := s.history.ReconcileOutgoingState(messageID, history.StateDelivered); err != nil {
+	changed, err := s.history.ReconcileOutgoingState(messageID, history.StateDelivered)
+	if err != nil {
 		return incomingResult{}, fmt.Errorf("mark outgoing message delivered: %w", err)
 	}
 	if err := s.node.ConfirmDelivery(ctx, envelope.MessageID); err != nil &&
@@ -565,7 +646,44 @@ func (s *DirectService) processDeliveryAck(
 	if err := s.node.AcknowledgePulled(ctx, packet.Header); err != nil {
 		return incomingResult{}, fmt.Errorf("remove delivery acknowledgement: %w", err)
 	}
+	if changed {
+		entry := metrics.Entry{
+			Event:      "msg_delivered",
+			NodeID:     localNode,
+			PeerNodeID: packet.Header.SourceNode,
+			PeerHash:   card.UserHash,
+			MessageID:  messageID,
+		}
+		if sentAt, ok, tsErr := s.history.MessageCreatedAt(messageID); tsErr == nil && ok {
+			entry.HasLatency = true
+			entry.LatencyMs = time.Since(sentAt).Milliseconds()
+		}
+		s.recordMetric(ctx, entry, true)
+	}
 	return incomingResult{deliveryConfirmed: true}, nil
+}
+
+func (s *DirectService) recordMetric(ctx context.Context, entry metrics.Entry, includeNodeRadio bool) {
+	if s == nil || s.metrics == nil {
+		return
+	}
+	if includeNodeRadio {
+		if statusNode, ok := s.node.(StatusNode); ok {
+			if status, err := statusNode.Status(ctx); err == nil {
+				if status.HaveLastRx {
+					entry.HasSignal = true
+					entry.RSSIDbm = status.LastRxRSSIDbm
+					entry.SNRDb = status.LastRxSNRDb
+				}
+				entry.TxDurationMs = status.LastTxDurationMs
+				entry.TxPackets = status.TxPackets
+				entry.RxPackets = status.RxPackets
+				entry.RxCRCErrors = status.RxCRCErrors
+				entry.CADBusyEvents = status.CADBusyEvents
+			}
+		}
+	}
+	_ = s.metrics.Record(entry)
 }
 
 func (s *DirectService) sealDeliveryAck(

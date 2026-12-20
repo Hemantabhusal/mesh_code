@@ -17,6 +17,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/Hemantabhusal/mesh_code/client/internal/discovery"
+	"github.com/Hemantabhusal/mesh_code/client/internal/metrics"
 )
 
 const nearbyWindowDuration = 2 * time.Minute
@@ -483,6 +484,14 @@ func (w *Window) showPairingCodeDialogExchange(peer discovery.ExchangePeer, intr
 			showInlineError(friendlyNodeError(err))
 			return
 		}
+		if w.metrics != nil {
+			_ = w.metrics.Record(metrics.Entry{
+				Event:      "nearby_paired",
+				NodeID:     w.connectedNodeID,
+				PeerNodeID: peer.NodeID,
+				PeerHash:   card.UserHash,
+			})
+		}
 		if confirmDialog != nil {
 			confirmDialog.Hide()
 		}
@@ -491,6 +500,14 @@ func (w *Window) showPairingCodeDialogExchange(peer discovery.ExchangePeer, intr
 	nameEntry.OnSubmitted = func(string) { trySave() }
 
 	cancelBtn := widget.NewButton("Cancel", func() {
+		if w.metrics != nil {
+			_ = w.metrics.Record(metrics.Entry{
+				Event:      "nearby_paired",
+				NodeID:     w.connectedNodeID,
+				PeerNodeID: peer.NodeID,
+				PeerHash:   card.UserHash,
+			})
+		}
 		if confirmDialog != nil {
 			confirmDialog.Hide()
 		}

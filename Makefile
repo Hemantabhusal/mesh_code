@@ -1,7 +1,7 @@
 NODE ?= node_a
 PORT ?=
 
-.PHONY: test vet gui android ios firmware check-port firmware-upload firmware-monitor firmware-protocol firmware-routing firmware-local-api verify
+.PHONY: test vet gui android ios pull-mobile-logs firmware check-port firmware-upload firmware-monitor firmware-protocol firmware-routing firmware-local-api verify
 
 test:
 	cd client && go test ./...
@@ -22,6 +22,11 @@ ios:
 	@command -v xcodebuild >/dev/null 2>&1 || (echo "Xcode is required to build iOS packages on macOS"; exit 1)
 	cd client/cmd/mesh-gui && fyne package -os ios
 	./client/scripts/patch_ios_plist.sh "client/cmd/mesh-gui/Mesh Chat.app/Info.plist"
+
+pull-mobile-logs:
+	@command -v adb >/dev/null 2>&1 || (echo "adb not found"; exit 1)
+	adb exec-out run-as np.edu.ioe.meshclient cat files/profile/metrics.csv > mobile_metrics.csv
+	@echo "Saved mobile_metrics.csv"
 
 firmware:
 	pio run --project-dir firmware

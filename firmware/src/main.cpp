@@ -176,6 +176,7 @@ bool channel_is_available() {
         const auto backoff = random(
             mesh::config::kCadBackoffMinimumMs,
             mesh::config::kCadBackoffMaximumMs);
+        local_api.record_cad_busy();
         Serial.printf("CAD_BUSY attempt=%u backoff=%ldms\n", attempt + 1, backoff);
         delay(backoff);
     }
@@ -190,6 +191,7 @@ void handle_received_packet() {
         return;
     }
     if (received.state == mesh::radio::ReceiveState::CrcError) {
+        local_api.record_rx_crc_error();
         Serial.println("RX_CRC_ERROR");
         start_receiving();
         return;
@@ -211,6 +213,7 @@ void handle_received_packet() {
     }
     last_rx_rssi_dbm = received.rssi;
     have_last_rx = true;
+    local_api.record_rx_radio(received.rssi, received.snr);
 
     std::array<char, 33> message_id{};
     format_message_id(header.message_id, message_id);
@@ -323,9 +326,11 @@ void handle_received_packet() {
             !channel_is_available()) {
             Serial.printf("CUSTODY_TX_FAILED message=%s reason=channel\n", message_id.data());
         } else {
+            const auto custody_started_ms = millis();
             const auto radio_state =
                 radio_transport.transmit(custody.data(), custody.size());
             if (radio_state == RADIOLIB_ERR_NONE) {
+                local_api.record_tx_radio(static_cast<std::uint32_t>(millis() - custody_started_ms));
                 Serial.printf(
                     "CUSTODY_TX message=%s destination=%u\n",
                     message_id.data(),
@@ -381,6 +386,7 @@ void handle_local_packet() {
                 static_cast<unsigned long>(duration_ms));
         } else {
             transmitted = true;
+            local_api.record_tx_radio(static_cast<std::uint32_t>(duration_ms));
             Serial.printf(
                 "DIRECT_TX message=%s destination=%u length=%u duration=%lums\n",
                 message_id.data(),
@@ -429,8 +435,12 @@ void handle_discovery_packet() {
             static_cast<unsigned>(header.type), header.destination_node);
         start_receiving();
     } else {
+        const auto disc_started_ms = millis();
         const auto radio_state = radio_transport.transmit(packet.data(), length);
         transmitted = radio_state == RADIOLIB_ERR_NONE;
+        if (transmitted) {
+            local_api.record_tx_radio(static_cast<std::uint32_t>(millis() - disc_started_ms));
+        }
         Serial.printf(
             "DISCOVERY_TX type=%u destination=%u length=%u transmitted=%s\n",
             static_cast<unsigned>(header.type), header.destination_node,

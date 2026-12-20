@@ -23,6 +23,7 @@ import (
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
 	"github.com/Hemantabhusal/mesh_code/client/internal/discovery"
 	"github.com/Hemantabhusal/mesh_code/client/internal/history"
+	"github.com/Hemantabhusal/mesh_code/client/internal/metrics"
 	"github.com/Hemantabhusal/mesh_code/client/internal/nodeapi"
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
 )
@@ -73,6 +74,7 @@ type Window struct {
 	applyNodeConfig          NodeConfigApplier
 	identity                 *security.Identity
 	service                  *chat.Service
+	metrics                  *metrics.Logger
 	node                     NodeConnector
 	nodeSessionID            string
 	direct                   DirectMessenger
@@ -180,6 +182,7 @@ func newWindowWithDeviceMode(
 		ownNodeID:        savedOwnNodeID,
 		identity:         identity,
 		service:          service,
+		metrics:          metrics.NewLogger(profileDirectory),
 		node:             node,
 		nodeSessionID:    nodeSessionID,
 		direct:           direct,
@@ -385,7 +388,14 @@ func (w *Window) updateSignalWidgets(connected, connecting bool, nodeID uint16) 
 }
 
 func (w *Window) markNodeOffline() {
+	wasConnected := w.connectedNodeID
 	w.connectedNodeID = 0
+	if wasConnected != 0 && w.metrics != nil {
+		_ = w.metrics.Record(metrics.Entry{
+			Event:  "node_disconnected",
+			NodeID: wasConnected,
+		})
+	}
 	p := paletteFor(w.isDark())
 	if w.connectionDot != nil {
 		w.connectionDot.FillColor = p.offline
@@ -453,6 +463,21 @@ func (w *Window) startNodeConnection(syncAfterConnect bool) {
 			w.connectionStatus.SetText(fmt.Sprintf("Node %d connected", status.NodeID))
 			w.connectedNodeID = status.NodeID
 			w.ownNodeID = status.NodeID
+			if w.metrics != nil {
+				_ = w.metrics.Record(metrics.Entry{
+					Event:         "node_connected",
+					NodeID:        status.NodeID,
+					HasSignal:     status.HaveLastRx,
+					RSSIDbm:       status.LastRxRSSIDbm,
+					SNRDb:         status.LastRxSNRDb,
+					TxDurationMs:  status.LastTxDurationMs,
+					TxPackets:     status.TxPackets,
+					RxPackets:     status.RxPackets,
+					RxCRCErrors:   status.RxCRCErrors,
+					CADBusyEvents: status.CADBusyEvents,
+					Detail:        fmt.Sprintf("fw=%s q=%d inbox=%d", status.FirmwareVersion, status.PersistentQueueDepth, status.PersistentInboxDepth),
+				})
+			}
 			w.updateSignalWidgets(true, false, status.NodeID)
 			if w.application != nil {
 				w.application.Preferences().SetInt(OwnNodeIDPreferenceKey, int(status.NodeID))

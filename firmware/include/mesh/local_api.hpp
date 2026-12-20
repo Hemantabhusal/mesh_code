@@ -10,6 +10,17 @@
 
 namespace mesh::local_api {
 
+struct RadioStats {
+    bool have_last_rx{};
+    float last_rx_rssi_dbm{};
+    float last_rx_snr_db{};
+    std::uint32_t last_tx_duration_ms{};
+    std::uint32_t tx_packets{};
+    std::uint32_t rx_packets{};
+    std::uint32_t rx_crc_errors{};
+    std::uint32_t cad_busy_events{};
+};
+
 class LocalApiService {
   public:
     LocalApiService();
@@ -50,6 +61,10 @@ class LocalApiService {
     std::size_t inbox_count() const;
     std::size_t registered_count() const;
     std::size_t queued_count() const;
+    void record_rx_radio(float rssi_dbm, float snr_db);
+    void record_tx_radio(std::uint32_t duration_ms);
+    void record_rx_crc_error();
+    void record_cad_busy();
 
   private:
     void handle_status();
@@ -74,6 +89,7 @@ class LocalApiService {
     LittleFsStatePersistence persistence_;
     LocalApiState state_;
     bool radio_ready_{};
+    RadioStats radio_stats_{};
 };
 
 }  // namespace mesh::local_api

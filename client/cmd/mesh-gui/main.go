@@ -15,6 +15,7 @@ import (
 	"github.com/Hemantabhusal/mesh_code/client/internal/contact"
 	"github.com/Hemantabhusal/mesh_code/client/internal/gui"
 	"github.com/Hemantabhusal/mesh_code/client/internal/history"
+	"github.com/Hemantabhusal/mesh_code/client/internal/metrics"
 	"github.com/Hemantabhusal/mesh_code/client/internal/nodeapi"
 	"github.com/Hemantabhusal/mesh_code/client/internal/profile"
 	"github.com/Hemantabhusal/mesh_code/client/internal/security"
@@ -105,6 +106,7 @@ func buildNodeEndpoints(
 		nodeClient,
 		peerNodeID,
 	)
+	direct.SetMetricsLogger(metrics.NewLogger(profileDirectory))
 	return nodeClient, direct, nil
 }
 
