@@ -1085,7 +1085,7 @@ func TestContactCardReportsTapAndLongPress(t *testing.T) {
 	application := test.NewApp()
 	defer application.Quit()
 	var tapped bool
-	var holdPos fyne.Position
+	var holdTop float32
 	card := newContactCard(
 		chat.Contact{Name: "Biswash", NodeID: 3},
 		"hello there",
@@ -1093,12 +1093,12 @@ func TestContactCardReportsTapAndLongPress(t *testing.T) {
 		false,
 		true,
 		func() { tapped = true },
-		func(pos fyne.Position) { holdPos = pos },
+		func(top, _ float32) { holdTop = top },
 	)
 	card.Tapped(&fyne.PointEvent{})
-	card.TappedSecondary(&fyne.PointEvent{AbsolutePosition: fyne.NewPos(20, 40)})
-	if !tapped || holdPos.X != 20 || holdPos.Y != 40 {
-		t.Fatalf("contactCard tapped=%v holdPos=%v", tapped, holdPos)
+	card.TappedSecondary(&fyne.PointEvent{AbsolutePosition: fyne.NewPos(20, 40), Position: fyne.NewPos(5, 10)})
+	if !tapped || holdTop != 30 {
+		t.Fatalf("contactCard tapped=%v holdTop=%v", tapped, holdTop)
 	}
 }
 
@@ -1133,7 +1133,7 @@ func TestKeyboardSafeScrollShieldPreservesFocusDuringScroll(t *testing.T) {
 
 	win := app.NewWindow("test")
 	composer := widget.NewEntry()
-	shield := newKeyboardSafeScrollShield(win, composer)
+	shield := newKeyboardSafeScrollShield(win, composer, nil, nil)
 	win.SetContent(container.NewVBox(shield, composer))
 
 	// Case 1: Dragging while composer is focused keeps focus on shield during
@@ -1160,6 +1160,77 @@ func TestKeyboardSafeScrollShieldPreservesFocusDuringScroll(t *testing.T) {
 	shield.TouchDown(&mobile.TouchEvent{})
 	if win.Canvas().Focused() != nil {
 		t.Fatalf("focused when composer was unfocused = %T, want nil", win.Canvas().Focused())
+	}
+}
+
+func TestHandleBackNavigationStepsBackCleanly(t *testing.T) {
+	view, _, cleanup := newWindowWithContact(t)
+	defer cleanup()
+
+	view.isMobile = true
+	view.contactsPane = container.NewStack(widget.NewLabel("contacts"))
+	view.chatPane = container.NewStack(widget.NewLabel("chat"))
+	view.mobileRoot = container.NewStack(view.contactsPane)
+	view.showMobileChat()
+
+	// Opening an action sheet adds an overlay; first back closes the overlay only.
+	view.showContactActions(view.contacts[0], 100, 160)
+	if view.window.Canvas().Overlays().Top() == nil {
+		t.Fatal("expected action sheet overlay to be shown")
+	}
+	view.handleBackNavigation()
+	if view.window.Canvas().Overlays().Top() != nil {
+		t.Fatal("first back should dismiss action sheet overlay")
+	}
+	if !view.showingChat {
+		t.Fatal("first back should stay inside chat after dismissing overlay")
+	}
+
+	// Second back from chat returns one step to conversations list.
+	view.handleBackNavigation()
+	if view.showingChat {
+		t.Fatal("second back should return to mobile contacts list")
+	}
+}
+
+func TestContactCardLongPressFiresWhileStillHeld(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+
+	var mu sync.Mutex
+	held := false
+	tapped := false
+	card := newContactCard(
+		chat.Contact{Name: "Rajiv"},
+		"hi",
+		"16:22",
+		false,
+		true,
+		func() {
+			mu.Lock()
+			tapped = true
+			mu.Unlock()
+		},
+		func(float32, float32) {
+			mu.Lock()
+			held = true
+			mu.Unlock()
+		},
+	)
+	card.TouchDown(&mobile.TouchEvent{PointEvent: fyne.PointEvent{AbsolutePosition: fyne.NewPos(50, 80)}})
+	waitForGUI(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return held
+	})
+	// Releasing after hold must NOT trigger a tap or duplicate long press.
+	card.TouchUp(&mobile.TouchEvent{})
+	card.Tapped(&fyne.PointEvent{})
+	mu.Lock()
+	gotTapped := tapped
+	mu.Unlock()
+	if gotTapped {
+		t.Fatal("Tapped() should not open chat after long-press already fired")
 	}
 }
 

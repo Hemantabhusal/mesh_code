@@ -309,6 +309,24 @@ func (s *Store) AddIncoming(
 	return message, true, nil
 }
 
+// DeleteMessage removes a single locally stored message by its row ID on this
+// device only. It does not affect the peer's device or packets on a node.
+func (s *Store) DeleteMessage(id string) (bool, error) {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return false, fmt.Errorf("message ID cannot be empty")
+	}
+	result, err := s.database.Exec(`DELETE FROM messages WHERE id = ?`, trimmed)
+	if err != nil {
+		return false, fmt.Errorf("delete message: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("read deleted message count: %w", err)
+	}
+	return removed > 0, nil
+}
+
 // DeleteMessages removes every locally stored message with one peer, both
 // incoming and outgoing. It cannot affect the other user's device or any
 // packet still held by a node. Returns the number of rows removed.

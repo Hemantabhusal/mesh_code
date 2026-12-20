@@ -15,6 +15,7 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/driver/mobile"
 	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -47,6 +48,11 @@ type DirectMessenger interface {
 
 type presenceAnnouncer interface {
 	AnnouncePresence(context.Context, uint16) error
+}
+
+type messageRowEntry struct {
+	row fyne.CanvasObject
+	msg history.Message
 }
 
 type Window struct {
@@ -87,11 +93,13 @@ type Window struct {
 	selected                 int
 	identityStatus           *widget.Label
 	contactList              *fyne.Container
+	contactsScroll           *container.Scroll
 	conversation             *fyne.Container
 	conversationView         *container.Scroll
+	messageRows              []messageRowEntry
 	scrollShield             *keyboardSafeScrollShield
 	conversationName         *widget.Label
-	composer                 *widget.Entry
+	composer                 *backAwareEntry
 	composerCounter          *widget.Label
 	sendButton               *touchSendButton
 	status                   *widget.Label
@@ -194,7 +202,6 @@ func newWindowWithDeviceMode(
 		contactList:      container.NewVBox(),
 		conversation:     container.NewVBox(),
 		conversationName: widget.NewLabelWithStyle("No conversation selected", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-		composer:         widget.NewEntry(),
 		status:           widget.NewLabel(""),
 		connectionDot:    canvas.NewCircle(p.offline),
 		connectionStatus: widget.NewLabel("Node offline"),
@@ -208,6 +215,7 @@ func newWindowWithDeviceMode(
 	view.chatSignalPill = newSignalBadge(dark, true, view.checkMessages)
 
 	view.conversationView = container.NewVScroll(view.conversation)
+	view.composer = newBackAwareEntry(view.handleBackNavigation)
 	view.composer.SetPlaceHolder("Message over LoRa…")
 	view.composer.Disable()
 	view.composer.OnSubmitted = func(string) { view.sendCurrent() }
@@ -233,6 +241,13 @@ func newWindowWithDeviceMode(
 	view.backButton = widget.NewButtonWithIcon("", theme.NavigateBackIcon(), view.showMobileContacts)
 
 	window.SetContent(view.content())
+	if window.Canvas() != nil {
+		window.Canvas().SetOnTypedKey(func(ev *fyne.KeyEvent) {
+			if ev != nil && ev.Name == mobile.KeyBack {
+				view.handleBackNavigation()
+			}
+		})
+	}
 	if !isMobile {
 		window.Resize(fyne.NewSize(960, 640))
 	}
@@ -285,7 +300,7 @@ func (w *Window) content() fyne.CanvasObject {
 
 	chatLayers := []fyne.CanvasObject{w.dotBackdrop}
 	if w.isMobile {
-		w.scrollShield = newKeyboardSafeScrollShield(w.window, w.composer)
+		w.scrollShield = newKeyboardSafeScrollShield(w.window, w.composer, w.handleBackNavigation, w.handleChatHold)
 		chatLayers = append(chatLayers, w.scrollShield)
 	}
 	chatLayers = append(chatLayers, w.conversationView)
@@ -328,11 +343,11 @@ func (w *Window) content() fyne.CanvasObject {
 			widget.NewSeparator(),
 			contactsTitle,
 		)
-		contactsScroll := container.NewVScroll(w.contactList)
+		w.contactsScroll = container.NewVScroll(w.contactList)
 		w.contactsPane = container.NewStack(
 			w.contactsBackdrop,
 			container.NewPadded(
-				container.NewBorder(contactsHeader, nil, nil, nil, contactsScroll),
+				container.NewBorder(contactsHeader, nil, nil, nil, w.contactsScroll),
 			),
 		)
 
@@ -564,8 +579,9 @@ func (w *Window) refreshContactList() {
 			selected,
 			dark,
 			func() { w.selectContact(index) },
-			func(position fyne.Position) { w.showContactActions(peer, position) },
+			func(anchorTop, anchorBottom float32) { w.showContactActions(peer, anchorTop, anchorBottom) },
 		)
+		card.scroll = w.contactsScroll
 		w.contactList.Add(card)
 	}
 	w.contactList.Refresh()
@@ -654,10 +670,39 @@ func (w *Window) showMobileContacts() {
 	if !w.isMobile || w.mobileRoot == nil || w.contactsPane == nil {
 		return
 	}
+	if w.window != nil && w.window.Canvas() != nil {
+		w.window.Canvas().Unfocus()
+	}
 	w.showingChat = false
 	w.refreshContactList()
 	w.mobileRoot.Objects = []fyne.CanvasObject{w.contactsPane}
 	w.mobileRoot.Refresh()
+}
+
+// handleBackNavigation implements Android one-step back behavior:
+// 1. If a sheet or dialog overlay is open, dismiss it first.
+// 2. If inside a mobile conversation, return to the conversations list.
+// 3. Otherwise (on the root screen), delegate to the OS to leave the app.
+func (w *Window) handleBackNavigation() {
+	if w.window != nil && w.window.Canvas() != nil {
+		if top := w.window.Canvas().Overlays().Top(); top != nil {
+			if w.nearbyDialog != nil {
+				w.nearbyDialog.Hide()
+			} else {
+				w.window.Canvas().Overlays().Remove(top)
+			}
+			return
+		}
+	}
+	if w.isMobile && w.showingChat {
+		w.showMobileContacts()
+		return
+	}
+	if w.application != nil {
+		if drv, ok := w.application.Driver().(mobile.Driver); ok {
+			drv.GoBack()
+		}
+	}
 }
 
 func (w *Window) sendCurrent() {
@@ -911,6 +956,7 @@ func (w *Window) refreshConversationMode(stickToBottom bool) {
 		)
 	}
 	w.conversation.RemoveAll()
+	w.messageRows = nil
 	dark := w.isDark()
 	if w.selected < 0 || w.selected >= len(w.contacts) {
 		w.conversation.Add(buildEmptyConversationState("", dark))
@@ -933,12 +979,21 @@ func (w *Window) refreshConversationMode(stickToBottom bool) {
 	}
 	currentDay := ""
 	for _, msg := range messages {
+		msgCopy := msg
 		day := msg.CreatedAt.Local().Format("2006-01-02")
 		if day != currentDay {
 			currentDay = day
 			w.conversation.Add(buildDateChip(msg.CreatedAt.Local().Format("Mon · Jan 2"), dark))
 		}
-		w.conversation.Add(buildChatBubble(msg, maxWidth, dark))
+		var onSecondary func(anchorTop, anchorBottom float32)
+		if !w.isMobile {
+			onSecondary = func(anchorTop, anchorBottom float32) {
+				w.showMessageActions(msgCopy, anchorTop, anchorBottom)
+			}
+		}
+		row := buildHoldableChatBubble(msgCopy, maxWidth, dark, onSecondary)
+		w.messageRows = append(w.messageRows, messageRowEntry{row: row, msg: msgCopy})
+		w.conversation.Add(row)
 	}
 	w.conversation.Refresh()
 	if w.conversationView == nil {
@@ -965,6 +1020,27 @@ func (w *Window) refreshConversationMode(stickToBottom bool) {
 
 func messageBubble(msg history.Message) fyne.CanvasObject {
 	return buildChatBubble(msg, messageBubbleMaxWidth, false)
+}
+
+// handleChatHold maps a mobile long-press inside chatCanvas to the message
+// bubble under the user's finger and opens the compact delete pill anchored
+// cleanly to that exact message's vertical bounds.
+func (w *Window) handleChatHold(localPos, absPos fyne.Position) {
+	if w.conversationView == nil || len(w.messageRows) == 0 {
+		return
+	}
+	shieldTopY := absPos.Y - localPos.Y
+	contentY := localPos.Y + w.conversationView.Offset.Y
+	for _, entry := range w.messageRows {
+		pos := entry.row.Position()
+		sz := entry.row.Size()
+		if contentY >= pos.Y && contentY <= pos.Y+sz.Height {
+			rowTop := shieldTopY + pos.Y - w.conversationView.Offset.Y
+			rowBottom := rowTop + sz.Height
+			w.showMessageActions(entry.msg, rowTop, rowBottom)
+			return
+		}
+	}
 }
 
 func formatMessageMeta(message history.Message) string {

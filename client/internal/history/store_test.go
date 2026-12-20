@@ -321,3 +321,37 @@ func TestAddIncomingRejectsInvalidInput(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteMessageRemovesOnlyTargetRow(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer store.Close()
+
+	peerHash := "0011223344556677"
+	outMsg, err := store.AddOutgoing(peerHash, "keep outgoing")
+	if err != nil {
+		t.Fatalf("AddOutgoing() error = %v", err)
+	}
+	inMsg, inserted, err := store.AddIncoming(peerHash, strings.Repeat("a", 32), "delete me", time.UnixMilli(5000))
+	if err != nil || !inserted {
+		t.Fatalf("AddIncoming() = (%v, %v), want inserted", inserted, err)
+	}
+
+	removed, err := store.DeleteMessage(inMsg.ID)
+	if err != nil || !removed {
+		t.Fatalf("DeleteMessage() = (%v, %v), want (true, nil)", removed, err)
+	}
+	removedAgain, err := store.DeleteMessage(inMsg.ID)
+	if err != nil || removedAgain {
+		t.Fatalf("second DeleteMessage() = (%v, %v), want (false, nil)", removedAgain, err)
+	}
+	remaining, err := store.Messages(peerHash)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(remaining) != 1 || remaining[0].ID != outMsg.ID {
+		t.Fatalf("remaining messages = %#v, want only %s", remaining, outMsg.ID)
+	}
+}

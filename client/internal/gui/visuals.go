@@ -31,6 +31,9 @@ var (
 	svgSendWhite  = fyne.NewStaticResource("send_white.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a.993.993 0 0 0-1.39.91L2 9.12c0 .5.37.93.87.99L17 12 2.87 13.88c-.5.07-.87.5-.87 1l.01 4.61c0 .71.73 1.2 1.39.91z" fill="#ffffff"/></svg>`))
 	svgSendMuted  = theme.NewThemedResource(fyne.NewStaticResource("send_muted.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a.993.993 0 0 0-1.39.91L2 9.12c0 .5.37.93.87.99L17 12 2.87 13.88c-.5.07-.87.5-.87 1l.01 4.61c0 .71.73 1.2 1.39.91z" fill="#000000"/></svg>`)))
 	svgRadioEmpty = theme.NewThemedResource(fyne.NewStaticResource("radio_empty.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.2" fill="#000000"/><path d="M8.46 8.46a5 5 0 0 0 0 7.08l1.42-1.42a3 3 0 0 1 0-4.24L8.46 8.46zm7.08 0l-1.42 1.42a3 3 0 0 1 0 4.24l1.42 1.42a5 5 0 0 0 0-7.08zM5.64 5.64a9 9 0 0 0 0 12.72l1.41-1.41a7 7 0 0 1 0-9.9L5.64 5.64zm12.72 0l-1.41 1.41a7 7 0 0 1 0 9.9l1.41 1.41a9 9 0 0 0 0-12.72z" fill="#000000"/></svg>`)))
+	svgTrash      = theme.NewThemedResource(fyne.NewStaticResource("trash.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z" fill="#000000"/></svg>`)))
+	svgTrashRed   = fyne.NewStaticResource("trash_red.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z" fill="#EF4444"/></svg>`))
+	svgUserDelRed = fyne.NewStaticResource("user_del_red.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4" fill="#EF4444"/><path d="M9 14c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4zm6-4v2h8v-2h-8z" fill="#EF4444"/></svg>`))
 )
 
 func themeToggleIcon(dark bool) fyne.Resource {
@@ -391,6 +394,8 @@ func (r *signalBadgeRenderer) Destroy() {}
 
 // contactCard is a full-width elevated conversation card with circular initial
 // avatar, bold name, last-message preview, node indicator, and hold/right-click.
+const contactHoldDelay = 420 * time.Millisecond
+
 type contactCard struct {
 	widget.BaseWidget
 	contact     chat.Contact
@@ -398,8 +403,13 @@ type contactCard struct {
 	timestamp   string
 	selected    bool
 	dark        bool
+	scroll      *container.Scroll
 	onTap       func()
-	onLongPress func(fyne.Position)
+	onLongPress func(anchorTop, anchorBottom float32)
+
+	holdMu    sync.Mutex
+	holdTimer *time.Timer
+	holdFired bool
 }
 
 func newContactCard(
@@ -409,7 +419,7 @@ func newContactCard(
 	selected bool,
 	dark bool,
 	onTap func(),
-	onLongPress func(fyne.Position),
+	onLongPress func(anchorTop, anchorBottom float32),
 ) *contactCard {
 	card := &contactCard{
 		contact:     c,
@@ -424,19 +434,106 @@ func newContactCard(
 	return card
 }
 
+func (c *contactCard) cancelHoldTimer() {
+	c.holdMu.Lock()
+	if c.holdTimer != nil {
+		c.holdTimer.Stop()
+		c.holdTimer = nil
+	}
+	c.holdMu.Unlock()
+}
+
+func (c *contactCard) TouchDown(event *mobile.TouchEvent) {
+	c.cancelHoldTimer()
+	var anchorTop, anchorBottom float32
+	if event != nil {
+		anchorTop = event.AbsolutePosition.Y - event.Position.Y
+		anchorBottom = anchorTop + c.Size().Height
+	}
+	c.holdMu.Lock()
+	c.holdFired = false
+	var timer *time.Timer
+	timer = time.AfterFunc(contactHoldDelay, func() {
+		c.holdMu.Lock()
+		if c.holdTimer != timer {
+			c.holdMu.Unlock()
+			return
+		}
+		c.holdTimer = nil
+		c.holdFired = true
+		c.holdMu.Unlock()
+		if c.onLongPress != nil {
+			fyne.Do(func() {
+				c.onLongPress(anchorTop, anchorBottom)
+			})
+		}
+	})
+	c.holdTimer = timer
+	c.holdMu.Unlock()
+}
+
+func (c *contactCard) TouchUp(*mobile.TouchEvent) {
+	c.cancelHoldTimer()
+}
+
+func (c *contactCard) TouchCancel(*mobile.TouchEvent) {
+	c.cancelHoldTimer()
+}
+
+func (c *contactCard) Dragged(e *fyne.DragEvent) {
+	c.cancelHoldTimer()
+	if c.scroll != nil {
+		if d, ok := any(c.scroll).(fyne.Draggable); ok {
+			d.Dragged(e)
+		}
+	}
+}
+
+func (c *contactCard) DragEnd() {
+	c.cancelHoldTimer()
+	if c.scroll != nil {
+		if d, ok := any(c.scroll).(fyne.Draggable); ok {
+			d.DragEnd()
+		}
+	}
+}
+
 func (c *contactCard) Tapped(*fyne.PointEvent) {
+	c.holdMu.Lock()
+	fired := c.holdFired
+	c.holdFired = false
+	c.holdMu.Unlock()
+	if fired {
+		return
+	}
 	if c.onTap != nil {
 		c.onTap()
 	}
 }
 
 func (c *contactCard) TappedSecondary(event *fyne.PointEvent) {
+	c.holdMu.Lock()
+	fired := c.holdFired
+	c.holdFired = false
+	c.holdMu.Unlock()
+	if fired {
+		return
+	}
 	if c.onLongPress != nil {
-		c.onLongPress(event.AbsolutePosition)
+		var anchorTop, anchorBottom float32
+		if event != nil {
+			anchorTop = event.AbsolutePosition.Y - event.Position.Y
+			anchorBottom = anchorTop + c.Size().Height
+		}
+		c.onLongPress(anchorTop, anchorBottom)
 	}
 }
 
-var _ fyne.SecondaryTappable = (*contactCard)(nil)
+var (
+	_ fyne.SecondaryTappable = (*contactCard)(nil)
+	_ mobile.Touchable       = (*contactCard)(nil)
+	_ fyne.Draggable         = (*contactCard)(nil)
+)
 
 func contactInitial(name string) string {
 	trimmed := strings.TrimSpace(name)
@@ -995,6 +1092,14 @@ func (l *emptyStateLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 // buildChatBubble creates a crisp, proportional message bubble with clean dark
 // and light styling and zero scrollbar clipping.
 func buildChatBubble(msg history.Message, maxWidth float32, dark bool) fyne.CanvasObject {
+	return buildHoldableChatBubble(msg, maxWidth, dark, nil)
+}
+
+// buildHoldableChatBubble creates a chat bubble that ignores normal single taps
+// and only triggers onSecondaryTap on desktop right-click (on mobile, long-press
+// is handled instantaneously by keyboardSafeScrollShield so keyboard-open scrolling
+// and hold-to-delete work together seamlessly).
+func buildHoldableChatBubble(msg history.Message, maxWidth float32, dark bool, onSecondaryTap func(anchorTop, anchorBottom float32)) fyne.CanvasObject {
 	p := paletteFor(dark)
 	isOutgoing := msg.Direction == history.DirectionOutgoing
 
@@ -1019,15 +1124,6 @@ func buildChatBubble(msg history.Message, maxWidth float32, dark bool) fyne.Canv
 		meta.Alignment = fyne.TextAlignTrailing
 	}
 
-	// On light mode outgoing teal bubbles, render white/mint text directly with
-	// crisp contrast by layering canvas.Text for short single-line messages? Wait:
-	// widget.Label uses theme Foreground color, which is dark in light mode!
-	// If outBubbleBg is dark teal in light mode, dark text on dark teal would be
-	// unreadable! Let's ensure high contrast in light mode:
-	// Use a crisp soft teal tint (#D4F5EE) or white text canvas!
-	// Using crisp rich-contrast soft teal fill (#D6F4EE) with deep ink text in
-	// light mode (just like Telegram/iMessage tinted bubbles) keeps widget.Label
-	// 100% legible, selectable, and wrapping-accurate!
 	if isOutgoing && !dark {
 		background.FillColor = color.NRGBA{R: 214, G: 244, B: 238, A: 255}
 		background.StrokeColor = color.NRGBA{R: 153, G: 222, B: 210, A: 255}
@@ -1045,9 +1141,41 @@ func buildChatBubble(msg history.Message, maxWidth float32, dark bool) fyne.Canv
 		body,
 		meta,
 	)
-	bubble := container.New(&stackLayout{}, background, bubbleInner)
+	bubble := fyne.CanvasObject(container.New(&stackLayout{}, background, bubbleInner))
+	if onSecondaryTap != nil {
+		bubble = newSecondaryTapBubble(bubble, onSecondaryTap)
+	}
 	return container.New(&bubbleRowLayout{alignRight: isOutgoing, marginX: 10 * s}, bubble)
 }
+
+type secondaryTapBubble struct {
+	widget.BaseWidget
+	content        fyne.CanvasObject
+	onSecondaryTap func(anchorTop, anchorBottom float32)
+}
+
+func newSecondaryTapBubble(content fyne.CanvasObject, onSecondaryTap func(anchorTop, anchorBottom float32)) *secondaryTapBubble {
+	b := &secondaryTapBubble{content: content, onSecondaryTap: onSecondaryTap}
+	b.ExtendBaseWidget(b)
+	return b
+}
+
+func (b *secondaryTapBubble) CreateRenderer() fyne.WidgetRenderer {
+	return widget.NewSimpleRenderer(b.content)
+}
+
+func (b *secondaryTapBubble) TappedSecondary(ev *fyne.PointEvent) {
+	if b.onSecondaryTap != nil {
+		var anchorTop, anchorBottom float32
+		if ev != nil {
+			anchorTop = ev.AbsolutePosition.Y - ev.Position.Y
+			anchorBottom = anchorTop + b.Size().Height
+		}
+		b.onSecondaryTap(anchorTop, anchorBottom)
+	}
+}
+
+var _ fyne.SecondaryTappable = (*secondaryTapBubble)(nil)
 
 type stackLayout struct{}
 
@@ -1303,47 +1431,114 @@ var (
 //     so typing continues uninterrupted while scrolling.
 //  4. If the user simply taps the chat without dragging, TouchUp dismisses the
 //     keyboard cleanly.
+// backAwareEntry wraps widget.Entry so Android hardware/gesture Back events
+// delivered while the composer holds focus still trigger one-step in-app back
+// navigation instead of being silently dropped.
+type backAwareEntry struct {
+	widget.Entry
+	onBack func()
+}
+
+func newBackAwareEntry(onBack func()) *backAwareEntry {
+	e := &backAwareEntry{onBack: onBack}
+	e.ExtendBaseWidget(e)
+	return e
+}
+
+func (e *backAwareEntry) TypedKey(ev *fyne.KeyEvent) {
+	if ev != nil && ev.Name == mobile.KeyBack {
+		if e.onBack != nil {
+			e.onBack()
+		}
+		return
+	}
+	e.Entry.TypedKey(ev)
+}
+
 type keyboardSafeScrollShield struct {
 	widget.BaseWidget
 	win                fyne.Window
-	composer           *widget.Entry
+	composer           fyne.Focusable
+	keyboard           mobile.Keyboardable
+	onBack             func()
+	onHold             func(localPos, absPos fyne.Position)
 	wasComposerFocused bool
 	dragged            bool
+
+	holdMu    sync.Mutex
+	holdTimer *time.Timer
 }
 
-func newKeyboardSafeScrollShield(win fyne.Window, composer *widget.Entry) *keyboardSafeScrollShield {
+func newKeyboardSafeScrollShield(
+	win fyne.Window,
+	composer fyne.Focusable,
+	onBack func(),
+	onHold func(localPos, absPos fyne.Position),
+) *keyboardSafeScrollShield {
+	kb, _ := composer.(mobile.Keyboardable)
 	s := &keyboardSafeScrollShield{
 		win:      win,
 		composer: composer,
+		keyboard: kb,
+		onBack:   onBack,
+		onHold:   onHold,
 	}
 	s.ExtendBaseWidget(s)
 	return s
+}
+
+func (s *keyboardSafeScrollShield) cancelHoldTimer() {
+	s.holdMu.Lock()
+	if s.holdTimer != nil {
+		s.holdTimer.Stop()
+		s.holdTimer = nil
+	}
+	s.holdMu.Unlock()
 }
 
 func (s *keyboardSafeScrollShield) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(canvas.NewRectangle(color.Transparent))
 }
 
-func (s *keyboardSafeScrollShield) TouchDown(_ *mobile.TouchEvent) {
+func (s *keyboardSafeScrollShield) TouchDown(ev *mobile.TouchEvent) {
+	s.cancelHoldTimer()
 	s.wasComposerFocused = false
 	s.dragged = false
-	if s.win == nil || s.composer == nil {
-		return
-	}
-	c := s.win.Canvas()
-	if c == nil {
-		return
-	}
-	focused := c.Focused()
-	if focused == s.composer || focused == s {
-		s.wasComposerFocused = true
-		if focused != s {
-			c.Focus(s)
+	if s.win != nil && s.composer != nil {
+		if c := s.win.Canvas(); c != nil {
+			focused := c.Focused()
+			if focused == s.composer || focused == s {
+				s.wasComposerFocused = true
+				if focused != s {
+					c.Focus(s)
+				}
+			}
 		}
+	}
+	if s.onHold != nil && ev != nil {
+		localPos := ev.Position
+		absPos := ev.AbsolutePosition
+		s.holdMu.Lock()
+		var timer *time.Timer
+		timer = time.AfterFunc(contactHoldDelay, func() {
+			s.holdMu.Lock()
+			if s.holdTimer != timer {
+				s.holdMu.Unlock()
+				return
+			}
+			s.holdTimer = nil
+			s.holdMu.Unlock()
+			fyne.Do(func() {
+				s.onHold(localPos, absPos)
+			})
+		})
+		s.holdTimer = timer
+		s.holdMu.Unlock()
 	}
 }
 
 func (s *keyboardSafeScrollShield) TouchCancel(_ *mobile.TouchEvent) {
+	s.cancelHoldTimer()
 	s.dragged = true
 	if s.wasComposerFocused && s.win != nil && s.composer != nil {
 		if c := s.win.Canvas(); c != nil {
@@ -1353,6 +1548,7 @@ func (s *keyboardSafeScrollShield) TouchCancel(_ *mobile.TouchEvent) {
 }
 
 func (s *keyboardSafeScrollShield) TouchUp(_ *mobile.TouchEvent) {
+	s.cancelHoldTimer()
 	wasFocused := s.wasComposerFocused
 	wasDragged := s.dragged
 	s.wasComposerFocused = false
@@ -1374,14 +1570,20 @@ func (s *keyboardSafeScrollShield) TypedRune(r rune) {
 }
 
 func (s *keyboardSafeScrollShield) TypedKey(ev *fyne.KeyEvent) {
+	if ev != nil && ev.Name == mobile.KeyBack {
+		if s.onBack != nil {
+			s.onBack()
+		}
+		return
+	}
 	if s.composer != nil {
 		s.composer.TypedKey(ev)
 	}
 }
 
 func (s *keyboardSafeScrollShield) Keyboard() mobile.KeyboardType {
-	if s.composer != nil {
-		return s.composer.Keyboard()
+	if s.keyboard != nil {
+		return s.keyboard.Keyboard()
 	}
 	return mobile.DefaultKeyboard
 }

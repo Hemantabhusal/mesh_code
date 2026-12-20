@@ -112,6 +112,11 @@ func (s *Service) SetContactNode(userHash string, nodeID uint16) error {
 	return s.history.SetContactNode(userHash, nodeID)
 }
 
+// DeleteMessage removes a single locally stored message on this device only.
+func (s *Service) DeleteMessage(messageID string) (bool, error) {
+	return s.history.DeleteMessage(messageID)
+}
+
 // DeleteMessages removes the local conversation with one peer (both
 // directions) while keeping the contact itself.
 func (s *Service) DeleteMessages(peerHash string) (int64, error) {
