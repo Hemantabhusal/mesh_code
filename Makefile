@@ -25,7 +25,7 @@ ios:
 
 pull-mobile-logs:
 	@command -v adb >/dev/null 2>&1 || (echo "adb not found"; exit 1)
-	adb exec-out run-as np.edu.ioe.meshclient cat files/profile/metrics.csv > mobile_metrics.csv
+	adb exec-out run-as np.edu.ioe.meshclient cat files/fyne/profile/metrics.csv > mobile_metrics.csv
 	@echo "Saved mobile_metrics.csv"
 
 firmware:
